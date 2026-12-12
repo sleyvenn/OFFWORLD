@@ -1,0 +1,123 @@
+# LOOP (LFO): four tracks of notes going round, each with its own sound
+#   build/host/offworld_host tests/loop.txt build/host
+wait 4500
+expect intro 0
+tap LFO
+expect page 6
+expect loop 0
+shot loop-empty.png
+# REC waits for the first note
+tap REC
+expect loop 1
+wait 400
+expect loop 1
+# the first note starts the loop
+wav loop.wav
+key w4 down 100
+wait 300
+expect loop 2
+expect looprec 1
+key w4 up
+wait 700
+key w6 down 100
+wait 200
+key w6 up
+wait 400
+shot loop-first.png
+# REC again: that was the loop's length (about 1.65 s), and it goes round
+tap REC
+expect loop 3
+expect looprec 0
+expect ln1 2
+expect lstay 0
+expect lon 1
+wait 500
+expect lon 0
+wait 560
+expect lon 1
+wait 300
+expect lon 0
+# the second track: its own preset; the first keeps its sound and plays on
+turn K1 2
+expect track 1
+turn PRESET 2
+wait 50
+expect preset 2
+# recording onto it as the loop goes round: a note still held when REC goes off stays for good
+tap REC
+expect looprec 1
+key w8 down 100
+wait 300
+tap REC
+expect looprec 0
+expect ln2 1
+expect lstay 1
+key w8 up
+wait 2500
+shot loop-two.png
+# the first track back in the hands: its preset comes back; muted, only the second's drone sounds
+turn K1 -2
+expect track 0
+expect preset 0
+turn K2 -2
+wait 2000
+expect lon 1
+turn K2 2
+turn K1 2
+expect track 1
+expect preset 2
+wait 2000
+wavstop
+expect peak_db_min -30
+# PLAY on this page: the loop stands still, and starts again
+tap PLAY
+expect loop 4
+expect lon 0
+expect drone 0
+tap PLAY
+expect loop 3
+# REC held: the track picked emptied; SAVE held: every track, and the loop's length
+press REC
+wait 1100
+release REC
+expect ln2 0
+expect ln1 2
+expect loop 3
+press SAVE
+wait 1100
+release SAVE
+expect ln1 0
+expect loop 0
+expect looplen 0
+# a drone goes into the loop: DRONE holds a note (and its deep root), REC takes in what sounds, REC again: the loop
+# has both, for good, and the keys are free
+tap HOME
+expect page 0
+tap PLAY
+expect drone 1
+tapkey w0 100
+wait 300
+expect latched 1
+tap LFO
+tap REC
+expect loop 2
+wait 1000
+tap REC
+expect loop 3
+expect ln2 2
+expect lstay 2
+expect lon 2
+expect latched 0
+expect deep 0
+wait 1500
+expect lon 2
+shot loop-drone.png
+# REC held on another page: every note off, and the loop still
+tap HOME
+press REC
+wait 1100
+release REC
+expect loop 4
+expect lon 0
+wait 9000
+expect voices 0

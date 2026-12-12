@@ -144,17 +144,33 @@ typedef struct {
     uint8_t press;
     float pamt;
 } prm_t;
-/* P_next: written by the main loop (its seq odd while it writes); T: the render's copy (the target); P: what plays,
- * its continuous values gliding to T a block at a time (a preset changed: no jump, no click) */
-static prm_t P, T, P_next;
-static volatile uint32_t p_seq, p_took;
+/* A sound a part (ENG_NP: the loop's tracks). P_next: written by the main loop (its seq odd while it writes); TV: the
+ * render's copy (the target); PV: what the part's voices play, its continuous values gliding to TV a block at a time
+ * (a preset changed: no jump, no click). P: the room (the effects, the rain), gliding to the sound of the part in
+ * the hands, so another part picked moves the room there without a jump */
+static prm_t P, PV[ENG_NP], TV[ENG_NP], P_next[ENG_NP];
+static volatile uint32_t p_seq[ENG_NP], p_took[ENG_NP];
+static uint8_t cur_part;                 /* the main loop's: the part eng_sound and the notes go to */
+static volatile uint8_t live_part;       /* the render's: the part whose sound is the room's */
+static volatile float part_lvl[ENG_NP];  /* each part's level */
+
+void eng_part(int part)
+{
+    cur_part = (uint8_t)((uint32_t)part < ENG_NP ? part : 0);
+    live_part = cur_part;
+}
+void eng_part_level(int part, float lvl)
+{
+    if ((uint32_t)part < ENG_NP)
+        part_lvl[part] = fm_clampf(lvl, 0.0f, 1.0f);
+}
 
 void eng_sound(int preset, const uint8_t m[4], float tone, float vib, int press, float pamt)
 {
     const preset_t *pr = &PRESETS[(uint32_t)preset < NPRESETS ? preset : 0];
-    prm_t *q = &P_next;
+    prm_t *q = &P_next[cur_part];
     float sw = (float)m[0], dr = (float)m[1], sp = (float)m[2], rn = (float)m[3], atk;
-    p_seq++;                             /* odd: being written */
+    p_seq[cur_part]++;                   /* odd: being written */
     q->o2_semi = pr->o2_semi;
     q->o2_pulse = pr->o2_pulse;
     q->pw = pr->pw;
@@ -195,40 +211,53 @@ void eng_sound(int preset, const uint8_t m[4], float tone, float vib, int press,
     q->vib_c = 28.0f * fm_clampf(vib, 0.0f, 1.0f);
     q->press = (uint8_t)((uint32_t)press < NPRESS ? press : 0);
     q->pamt = fm_clampf(pamt, 0.0f, 1.0f);
-    p_seq++;                             /* even: done */
+    p_seq[cur_part]++;                   /* even: done */
 }
 
 /* the render's copy, when the main loop is not writing it (a torn copy is dropped: the next block takes it) */
 static void params_take(void)
 {
-    uint32_t s0 = p_seq;
-    prm_t c;
-    if (s0 == p_took || (s0 & 1u))
-        return;
-    c = P_next;
-    if (p_seq != s0)
-        return;
-    T = c;
-    p_took = s0;
+    uint32_t k;
+    for (k = 0; k < ENG_NP; k++) {
+        uint32_t s0 = p_seq[k];
+        prm_t c;
+        if (s0 == p_took[k] || (s0 & 1u))
+            continue;
+        c = P_next[k];
+        if (p_seq[k] != s0)
+            continue;
+        TV[k] = c;
+        p_took[k] = s0;
+    }
 }
 
-/* P glides to T: the continuous values about 40 ms, the rest at once */
-static void params_glide(void)
+/* p glides to t: the continuous values about 40 ms, the rest at once */
+static void glide_to(prm_t *p, const prm_t *t)
 {
     const float a = 0.14f;
-    prm_t c = T;
-#define G(f) c.f = P.f + (T.f - P.f) * a
+    prm_t c = *t;
+#define G(f) c.f = p->f + (t->f - p->f) * a
     G(o2_semi); G(pw); G(o2_lvl); G(sub); G(cut_hz); G(env_oct); G(res_k); G(bright); G(det_c); G(rnd_c); G(ens); G(spread);
     G(wow_c); G(drive); G(size); G(t60); G(wet); G(damp_k); G(dsend); G(dfb); G(hiss); G(rumble); G(tone_mul);
     G(vib_c); G(pamt);
 #undef G
-    P = c;
+    *p = c;
+}
+
+/* every part's sound to its target, and the room to the sound of the part in the hands */
+static void params_glide(void)
+{
+    uint32_t k, lv = live_part;
+    for (k = 0; k < ENG_NP; k++)
+        glide_to(&PV[k], &TV[k]);
+    glide_to(&P, &TV[lv < ENG_NP ? lv : 0u]);
 }
 
 /* ---------------------------------------------------------------- voices --- */
 typedef struct {
     int id;
     uint8_t on, rel, sa, sf, kill;
+    uint8_t part, pend_part;             /* whose sound it plays (and the pending note's) */
     uint32_t age;                        /* chunks since its start */
     uint32_t born;                       /* the note count at its start (the oldest goes first) */
     float pitch, vel;
@@ -249,13 +278,13 @@ static voice_t V[ENG_NV];
 static const float PANS[ENG_NV] = {-0.9f, 0.9f, -0.5f, 0.5f, -0.2f, 0.2f, -0.7f, 0.7f};
 
 /* the queue: main loop -> render */
-enum { EV_ON, EV_OFF, EV_ALL_OFF, EV_PANIC, EV_PRESS, EV_MOVE, EV_WORLD, EV_SFX, EV_MEM };
+enum { EV_ON, EV_OFF, EV_ALL_OFF, EV_PANIC, EV_PRESS, EV_MOVE, EV_WORLD, EV_SFX, EV_MEM, EV_OFF_RANGE };
 typedef struct {
-    uint8_t type, retrig;
+    uint8_t type, retrig, part;
     int16_t id, id2;
     float pitch, vel, from, g;
 } ev_t;
-#define NQ 64u
+#define NQ 128u                          /* (the loop's notes come in bursts when it comes round) */
 static ev_t Q[NQ];
 static volatile uint32_t q_w, q_r;
 static ev_t *push(uint8_t type, int id, float pitch, float vel)
@@ -272,12 +301,19 @@ static ev_t *push(uint8_t type, int id, float pitch, float vel)
     Q[w].from = pitch;
     Q[w].g = 0.0f;
     Q[w].retrig = 1;
+    Q[w].part = cur_part;
     return &Q[w];
 }
 static void commit(void) { q_w = (q_w + 1u) % NQ; }
 void eng_note_on(int id, float pitch, float vel)
 {
     push(EV_ON, id, pitch, vel);
+    commit();
+}
+void eng_note_on_part(int part, int id, float pitch, float vel)
+{
+    ev_t *e = push(EV_ON, id, pitch, vel);
+    e->part = (uint8_t)((uint32_t)part < ENG_NP ? part : 0);
     commit();
 }
 void eng_note_glide(int id, float pitch, float vel, float from, float glide_s)
@@ -298,6 +334,12 @@ void eng_note_move(int old_id, int id, float pitch, float vel, float glide_s, in
 void eng_note_off(int id)
 {
     push(EV_OFF, id, 0.0f, 0.0f);
+    commit();
+}
+void eng_notes_off(int id_lo, int id_hi)
+{
+    ev_t *e = push(EV_OFF_RANGE, id_lo, 0.0f, 0.0f);
+    e->id2 = (int16_t)id_hi;
     commit();
 }
 void eng_all_off(void)
@@ -358,9 +400,10 @@ static void fresh(voice_t *v, int pick)  /* a silent voice: from zero, its phase
     v->press = 0.0f;
 }
 
-static void begin(voice_t *v, int id, float pitch, float vel, float from, float kg)
+static void begin(voice_t *v, int part, int id, float pitch, float vel, float from, float kg)
 {
     v->on = 1;
+    v->part = (uint8_t)part;
     v->rel = v->kill = v->steal = 0;
     v->sa = v->sf = 0;
     v->id = id;
@@ -374,14 +417,14 @@ static void begin(voice_t *v, int id, float pitch, float vel, float from, float 
     v->ptarget = 0.0f;
 }
 
-static void start(int id, float pitch, float vel, float from, float glide_s)
+static void start(int part, int id, float pitch, float vel, float from, float glide_s)
 {
     int i, pick = -1;
     voice_t *v;
     float kg = kglide(glide_s);
     for (i = 0; i < ENG_NV; i++)         /* the same note again: struck again, where it is */
         if (V[i].on && V[i].id == id && !V[i].steal) {
-            begin(&V[i], id, pitch, vel, V[i].pitch, kg < 1.0f ? kg : 1.0f);
+            begin(&V[i], part, id, pitch, vel, V[i].pitch, kg < 1.0f ? kg : 1.0f);
             return;
         }
     {                                    /* a free voice, in the half with fewer sounding (the cores share the work) */
@@ -395,7 +438,7 @@ static void start(int id, float pitch, float vel, float from, float glide_s)
             for (i = b0; i < b0 + ENG_NV / 2; i++)
                 if (!V[i].on) {
                     fresh(&V[i], i);
-                    begin(&V[i], id, pitch, vel, from, kg);
+                    begin(&V[i], part, id, pitch, vel, from, kg);
                     return;
                 }
         }
@@ -419,7 +462,7 @@ static void start(int id, float pitch, float vel, float from, float glide_s)
     v = &V[pick];
     if (v->ea < 0.003f) {
         fresh(v, pick);
-        begin(v, id, pitch, vel, from, kg);
+        begin(v, part, id, pitch, vel, from, kg);
         return;
     }
     /* still sounding: it fades out in a few ms first, then the new note starts clean (no jump, no click) */
@@ -428,6 +471,7 @@ static void start(int id, float pitch, float vel, float from, float glide_s)
     v->id = id;
     v->born = notes++;
     v->pend_id = id;
+    v->pend_part = (uint8_t)part;
     v->pend_pitch = pitch;
     v->pend_vel = vel;
     v->pend_from = from;
@@ -694,7 +738,7 @@ static void events(void)
         int i;
         q_r = (q_r + 1u) % NQ;
         if (e.type == EV_ON)
-            start(e.id, e.pitch, e.vel, e.from, e.g);
+            start(e.part, e.id, e.pitch, e.vel, e.from, e.g);
         else if (e.type == EV_MOVE) {    /* legato: the old note's voice slides to the new one */
             int done = 0;
             for (i = 0; i < ENG_NV && !done; i++)
@@ -720,11 +764,20 @@ static void events(void)
                     done = 1;
                 }
             if (!done)
-                start(e.id, e.pitch, e.vel, e.pitch, 0.0f);
+                start(e.part, e.id, e.pitch, e.vel, e.pitch, 0.0f);
         } else if (e.type == EV_OFF) {
             for (i = 0; i < ENG_NV; i++)
                 if (V[i].on && V[i].id == e.id) {
                     if (V[i].steal) {    /* let go before it began: it only fades */
+                        V[i].steal = 0;
+                        V[i].kill = 1;
+                    }
+                    V[i].rel = 1;
+                }
+        } else if (e.type == EV_OFF_RANGE) {
+            for (i = 0; i < ENG_NV; i++)
+                if (V[i].on && V[i].id >= e.id && V[i].id <= e.id2) {
+                    if (V[i].steal) {
                         V[i].steal = 0;
                         V[i].kill = 1;
                     }
@@ -839,9 +892,15 @@ void eng_init(void)
     q_w = q_r = 0;
     E.gr_min = 1.0f;
     E.duck = 1.0f;
-    eng_sound(0, PRESETS[0].m, 0.0f, 0.3f, PRESS_FILTER, 0.7f);
+    for (i = ENG_NP; i-- > 0u;) {        /* every part as the first preset comes (the first one last: in the hands) */
+        eng_part((int)i);
+        part_lvl[i] = 1.0f;
+        eng_sound(0, PRESETS[0].m, 0.0f, 0.3f, PRESS_FILTER, 0.7f);
+    }
     params_take();
-    P = T;
+    for (i = 0; i < ENG_NP; i++)
+        PV[i] = TV[i];
+    P = TV[0];
 }
 
 /* one voice's chunk: envelopes, pitches and the filter's coefficients, then CH samples into L / R */
@@ -849,33 +908,36 @@ static void voice_chunk(voice_t *v, int slot, float *L, float *R, float lfo, flo
 {
     float ea0, ea1, dea, f1, f2, fs, i1, i2, is, cents, fc, g, a1a, a2a, a3a, a1b, a2b, a3b, ka, pan, gl, gr, vamp;
     float pp, p_oct, p_amp, p_det, p_drv, drv;
+    const prm_t *vp = &PV[v->part < ENG_NP ? v->part : 0u];   /* its part's sound */
+    const float o2_lvl = vp->o2_lvl, o2_pw = vp->pw, sub_lvl = vp->sub;
+    const int o2_pulse = vp->o2_pulse;
     uint32_t s;
     /* the amp envelope (to the chunk's end; the samples ramp to it) */
     ea0 = v->ea;
     if (v->steal)
         v->ea += (0.0f - v->ea) * 0.35f; /* ~8 ms */
     else if (v->rel)
-        v->ea += (0.0f - v->ea) * (v->kill ? 0.12f : P.kr_a);
+        v->ea += (0.0f - v->ea) * (v->kill ? 0.12f : vp->kr_a);
     else if (v->sa == 0) {
-        v->ea += (1.3f - v->ea) * P.ka_a;
+        v->ea += (1.3f - v->ea) * vp->ka_a;
         if (v->ea >= 1.0f) {
             v->ea = 1.0f;
             v->sa = 1;
         }
     } else
-        v->ea += (P.s_a - v->ea) * P.kd_a;
+        v->ea += (vp->s_a - v->ea) * vp->kd_a;
     ea1 = v->ea;
     /* the filter's brass envelope */
     if (v->rel || v->steal)
-        v->ef += (0.0f - v->ef) * P.kr_f;
+        v->ef += (0.0f - v->ef) * vp->kr_f;
     else if (v->sf == 0) {
-        v->ef += (1.3f - v->ef) * P.ka_f;
+        v->ef += (1.3f - v->ef) * vp->ka_f;
         if (v->ef >= 1.0f) {
             v->ef = 1.0f;
             v->sf = 1;
         }
     } else
-        v->ef += (P.s_f - v->ef) * P.kd_f;
+        v->ef += (vp->s_f - v->ef) * vp->kd_f;
     /* the pitch: the drift (a slow random walk), the delayed vibrato, the tape's wow */
     v->rng ^= v->rng << 13;
     v->rng ^= v->rng >> 17;
@@ -892,35 +954,35 @@ static void voice_chunk(voice_t *v, int slot, float *L, float *R, float lfo, flo
     v->age++;
     v->press += (v->ptarget - v->press) * 0.05f;   /* ~15 ms */
     v->pitch += (v->pt - v->pitch) * v->kg;          /* GLIDE */
-    pp = v->press * P.pamt;
-    p_oct = P.press == PRESS_FILTER ? 3.5f * pp : P.press == PRESS_SWELL ? 0.7f * pp : P.press == PRESS_POWER ? 1.5f * pp : 0.0f;
-    p_amp = P.press == PRESS_SWELL ? 1.0f + 1.5f * pp : P.press == PRESS_POWER ? 1.0f + 0.8f * pp : 1.0f;
-    p_det = P.press == PRESS_POWER ? 12.0f * pp : 0.0f;
-    p_drv = P.press == PRESS_POWER ? 1.6f * pp : 0.0f;
-    cents = v->drift * P.rnd_c + (v->vib_e * P.vib_c + (P.press == PRESS_VIBRATO ? 35.0f * pp : 0.0f)) * lfo + wow * P.wow_c;
-    f1 = hz_of(v->pitch + (cents - 0.5f * (P.det_c + p_det)) * 0.01f);
-    f2 = hz_of(v->pitch + P.o2_semi + (cents + 0.5f * (P.det_c + p_det)) * 0.01f);
+    pp = v->press * vp->pamt;
+    p_oct = vp->press == PRESS_FILTER ? 3.5f * pp : vp->press == PRESS_SWELL ? 0.7f * pp : vp->press == PRESS_POWER ? 1.5f * pp : 0.0f;
+    p_amp = vp->press == PRESS_SWELL ? 1.0f + 1.5f * pp : vp->press == PRESS_POWER ? 1.0f + 0.8f * pp : 1.0f;
+    p_det = vp->press == PRESS_POWER ? 12.0f * pp : 0.0f;
+    p_drv = vp->press == PRESS_POWER ? 1.6f * pp : 0.0f;
+    cents = v->drift * vp->rnd_c + (v->vib_e * vp->vib_c + (vp->press == PRESS_VIBRATO ? 35.0f * pp : 0.0f)) * lfo + wow * vp->wow_c;
+    f1 = hz_of(v->pitch + (cents - 0.5f * (vp->det_c + p_det)) * 0.01f);
+    f2 = hz_of(v->pitch + vp->o2_semi + (cents + 0.5f * (vp->det_c + p_det)) * 0.01f);
     fs = f1 * 0.5f;
     i1 = f1 / SR;
     i2 = fm_minf(f2 / SR, 0.45f);
     is = fs / SR;
     /* the cutoff: closed, the envelope's opening (harder = more), the key's pitch, TONE */
-    fc = P.cut_hz * P.tone_mul * fm_exp2f((v->pitch - 60.0f) * (0.5f / 12.0f)) *
-         fm_exp2f(P.env_oct * v->ef * (1.0f - P.bright + P.bright * v->vel) + p_oct);
+    fc = vp->cut_hz * vp->tone_mul * fm_exp2f((v->pitch - 60.0f) * (0.5f / 12.0f)) *
+         fm_exp2f(vp->env_oct * v->ef * (1.0f - vp->bright + vp->bright * v->vel) + p_oct);
     fc = fm_clampf(fc, 30.0f, 15000.0f);
     g = fm_tanf(FM_PI * fc / SR);
     ka = 1.41f;                          /* the first stage plain, the second with the resonance */
     a1a = 1.0f / (1.0f + g * (g + ka));
     a2a = g * a1a;
     a3a = g * a2a;
-    a1b = 1.0f / (1.0f + g * (g + P.res_k));
+    a1b = 1.0f / (1.0f + g * (g + vp->res_k));
     a2b = g * a1b;
     a3b = g * a2b;
-    pan = P.spread * PANS[slot];
+    pan = vp->spread * PANS[slot];
     gl = 1.0f - (pan > 0.0f ? pan : 0.0f) * 0.75f;
     gr = 1.0f + (pan < 0.0f ? pan : 0.0f) * 0.75f;
-    vamp = 0.13f * (0.55f + 0.45f * v->vel) * p_amp;
-    drv = P.drive + p_drv;
+    vamp = 0.13f * (0.55f + 0.45f * v->vel) * p_amp * part_lvl[v->part < ENG_NP ? v->part : 0u];
+    drv = vp->drive + p_drv;
     /* every value that changes a chunk at a time glides across the chunk, sample by sample: the filter's
      * coefficients (a fast brass attack moves the cutoff octaves in a few ms) and the level (pressure) */
     {
@@ -941,10 +1003,10 @@ static void voice_chunk(voice_t *v, int slot, float *L, float *R, float lfo, flo
         float o, x, v1, v2, v3, y, amp = (ea0 + dea * (float)(s + 1u)) * (vg0 + dvg * (float)(s + 1u));
         a1a += d[0]; a2a += d[1]; a3a += d[2]; a1b += d[3]; a2b += d[4]; a3b += d[5];
         o = saw(v->p1, i1);
-        o += P.o2_lvl * (P.o2_pulse ? 0.5f * pulse(v->p2, i2, P.pw) : saw(v->p2, i2));
+        o += o2_lvl * (o2_pulse ? 0.5f * pulse(v->p2, i2, o2_pw) : saw(v->p2, i2));
         {                                /* the sub: a parabola, near enough to a sine an octave down */
             float q = v->ps < 0.5f ? v->ps : v->ps - 0.5f, sn = 16.0f * q * (0.5f - q);
-            o += P.sub * (v->ps < 0.5f ? sn : -sn);
+            o += sub_lvl * (v->ps < 0.5f ? sn : -sn);
         }
         v->p1 += i1;
         if (v->p1 >= 1.0f)
@@ -983,7 +1045,7 @@ static void voice_chunk(voice_t *v, int slot, float *L, float *R, float lfo, flo
     if (v->steal && v->ea < 0.003f) {   /* faded: the pending note, clean */
         int slot2 = slot;
         fresh(v, slot2);
-        begin(v, v->pend_id, v->pend_pitch, v->pend_vel, v->pend_from, v->pend_kg);
+        begin(v, v->pend_part, v->pend_id, v->pend_pitch, v->pend_vel, v->pend_from, v->pend_kg);
     } else if (v->rel && v->ea < 0.0008f)
         v->on = 0;
 }

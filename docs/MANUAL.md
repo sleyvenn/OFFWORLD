@@ -52,7 +52,7 @@ Each preset keeps its own knobs. Hold **HOME** for a second to reset the preset.
 | PLAY | **DRONE**: notes stay; a key with no key down starts a new chord; a deep root below |
 | SEQ | **LOW HOLD**: the low split's notes stay; a new low note replaces them |
 | ARP | **EPIC**: one finger plays root, fifth and octave |
-| REC (tap) | **MEMORY**: the last 3 seconds frozen into a floating cloud; again: it fades |
+| REC (tap) | **MEMORY**: the last 3 seconds frozen into a floating cloud; again: it fades. On the LOOP page: it records |
 | REC (hold 1 s) | Every note let go |
 | SAVE | What sounds now kept as a cue |
 | SEL | **SPLIT** page (again: back); hold SEL + a key: the split there |
@@ -60,6 +60,7 @@ Each preset keeps its own knobs. Hold **HOME** for a second to reset the preset.
 | EDIT | **GLIDE** page |
 | FX | **WORLD** page |
 | ENV | **CUES** page |
+| LFO | **LOOP** page: four tracks of notes going round, each with its own sound |
 | HOME | Main page; hold 1 s: reset the preset; twice: every control on the screen |
 | MIDI in | Notes and polyphonic pressure, any channel (USB or TRS) |
 
@@ -101,6 +102,47 @@ Play a chord and press **SAVE**: it is kept as a cue (up to 8). **CUE** plays on
 the next (lowest to lowest). **AUTO** moves on every **HOLD** seconds. Hold SAVE for a second on this page to clear
 every cue.
 
+## 9b. LOOP (LFO)
+
+Four tracks of notes going round, each with its own sound. Play something, leave it going as a base, pick another
+track with another preset and play over it.
+
+| Knob | Function |
+| --- | --- |
+| TRACK | The track in the hands, 1 to 4: the keys play it, PRESET and the knobs change its sound |
+| PLAYS | ON, or MUTE: the track is silent |
+| LEVEL | The track's level |
+| LOOP | RUN or STOP (as PLAY on this page) |
+
+On this page the buttons are the loop's:
+
+| Button | Function |
+| --- | --- |
+| REC (tap) | Records. The first time: REC, play (the first note starts the loop), REC again: that was the loop's length, and it goes round. After that: REC records onto the track picked as the loop goes round; REC again ends it |
+| REC (hold 1 s) | The track picked emptied |
+| PLAY | The loop stops, and starts again from its beginning |
+| SAVE (hold 1 s) | Every track emptied; the next recording sets a new length |
+
+1. Pick a preset and set the knobs. Press **LFO**, then **REC**, play, **REC**: track 1 goes round.
+2. Turn **TRACK** to 2. Turn **PRESET** to another sound (HOME for its four knobs, LFO to come back). Track 1 plays on
+   with its own.
+3. **REC**, play over it, **REC**.
+
+- **A note still held when the recording ends stays for good**: a drone under the rest. So does a note held for a
+  whole turn of the loop. With DRONE or LOW HOLD: what they held leaves the keys then; the loop has it.
+- **With something sounding, REC takes it in from that moment.** A chord held by DRONE, LFO, REC, REC: it is in the
+  loop, and the keys are free.
+- A track left keeps its preset, its four knobs, TONE and VIBRATO; picked again, it brings them back. A track not
+  used yet starts with the sound in the hands.
+- **SPACE and RAIN are the room**: there is one for every track, set as the track in the hands has it.
+- The eight voices are shared by every track and the keys: a ninth note takes the place of the oldest.
+- Notes are kept as played: no tempo, no grid. Glides and pressure are not recorded. 96 notes a track.
+- **The loop is not saved**: it is gone when the FM-1 is switched off.
+- The screen shows the four tracks going round: the notes of each along the loop, a note that stays for good as a
+  line across, the track picked brighter, the loop's place a line (red while it records). "T2" beside the page's
+  name is the track in the hands.
+- MIDI CC 44-47 are this page's four knobs.
+
 ## 10. The film
 
 Eight scenes of a city at night: skyline, noodle row, night flight, hologram koi, refinery, TV wall, neon alley,
@@ -138,5 +180,6 @@ pages in their order, from CC 20 up; 0..127 spread over the knob's range.
 | GLIDE | 32 | 33 | 34 | 35 |
 | WORLD | 36 | 37 | 38 | 39 |
 | CUES | 40 | 41 | 42 | 43 |
+| LOOP | 44 | 45 | 46 | 47 |
 
 **PROGRAM CHANGE** 0..n picks the preset (1 = the second, and so on).

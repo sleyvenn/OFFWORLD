@@ -20,6 +20,7 @@
 
 #define ENG_SR 44100.0f
 #define ENG_NV 8                         /* voices: notes at once */
+#define ENG_NP 4                         /* parts: a sound each (the loop's tracks), sharing the voices and the room */
 
 /* a macro: its name and its sweetspot zones (centre 0..127, name), left to right */
 #define MACRO_ZONES 5
@@ -48,6 +49,10 @@ typedef struct {
 extern const preset_t PRESETS[NPRESETS];
 
 void eng_init(void);
+/* the part in the hands: eng_sound sets its sound, and the notes started after it play with it. Its SPACE, its RAIN
+ * and its ensemble are the room's: there is one room for every part. A part keeps its sound when another is picked */
+void eng_part(int part);
+void eng_part_level(int part, float lvl);   /* a part's level, 0..1 */
 /* what pressing a key harder does */
 enum { PRESS_OFF, PRESS_FILTER, PRESS_SWELL, PRESS_POWER, PRESS_VIBRATO, NPRESS };
 /* the sound: the preset's timbre, the four macros, TONE -1..1 (the filter darker / brighter), VIBRATO 0..1,
@@ -55,11 +60,14 @@ enum { PRESS_OFF, PRESS_FILTER, PRESS_SWELL, PRESS_POWER, PRESS_VIBRATO, NPRESS 
 void eng_sound(int preset, const uint8_t m[4], float tone, float vib, int press, float pamt);
 /* a note: id names it (the same id again strikes it again), pitch in MIDI semitones, velocity 0..1 */
 void eng_note_on(int id, float pitch, float vel);
+/* a note of a part that is not in the hands (the loop plays it) */
+void eng_note_on_part(int part, int id, float pitch, float vel);
 /* GLIDE: a new note that slides from pitch from to pitch in about glide_s seconds */
 void eng_note_glide(int id, float pitch, float vel, float from, float glide_s);
 /* legato: the voice of old_id becomes id and slides to pitch (retrig: its envelopes start again); none: a new note */
 void eng_note_move(int old_id, int id, float pitch, float vel, float glide_s, int retrig);
 void eng_note_off(int id);
+void eng_notes_off(int id_lo, int id_hi);   /* every note whose id is in id_lo..id_hi let go (a track of the loop) */
 /* the world: the scene on the screen (its sound: WORLD_*), its level 0..1; things happening in it (SFX_*: a, b below) */
 enum { NWORLD = 8 };
 enum { SFX_FLYBY, SFX_ZAP, SFX_FLAME, SFX_SIREN, SFX_CLINK };   /* FLYBY: a = direction -1 / 1, b = seconds; SIREN: a = pan */

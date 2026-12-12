@@ -11,6 +11,11 @@ slowly and it stops for a few detents on each one, whose name lights up.
 
 ![OFFWORLD](site/img/screen-main.png) ![The title](site/img/screen-splash.png)
 
+> **This is a fork with LOOP**: four tracks of notes going round, each with its own sound, on the LFO button (which
+> said "coming soon"). Play something, leave it going as a base, pick another track with another preset and play over
+> it. The original is [swtdr34mz-afk/OFFWORLD](https://github.com/swtdr34mz-afk/OFFWORLD); everything else is as there.
+> How it works: [the manual, 9b](docs/MANUAL.md#9b-loop-lfo). Not tested on a real FM-1.
+
 **Manual:** [English](docs/MANUAL.md) ([PDF](docs/OFFWORLD_MANUAL.pdf)) · [Deutsch](docs/HANDBUCH.md) ([PDF](docs/OFFWORLD_HANDBUCH.pdf))
 
 **Install:** download the `.fwsc` from [Releases](https://github.com/swtdr34mz-afk/OFFWORLD/releases) and install it as any FM-1 firmware. Unofficial: not made or supported by M-VAVE; at your own risk.
@@ -84,6 +89,7 @@ keeps its own knobs.
 | EDIT | The GLIDE page: LOW GLIDE, LOW MODE, GLIDE, MODE (again: back) |
 | FX | The WORLD page: CITY, STORY, LOGS, TIME |
 | ENV | The CUES page: CUE, FADE, HOLD, AUTO |
+| LFO | The LOOP page: TRACK, PLAYS, LEVEL, LOOP. There REC records (the first time: the loop's length; held 1 s: the track emptied), PLAY starts and stops the loop, SAVE held 1 s empties every track |
 | SAVE | What sounds kept as a cue |
 | REC | MEMORY (held 1 s: every note let go) |
 | HOME twice | The controls, drawn |
