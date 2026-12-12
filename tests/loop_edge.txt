@@ -1,0 +1,83 @@
+# LOOP, the edges: a note over the loop's end, a note held for more than a turn, stop and start, MIDI, EPIC, a full track
+#   build/host/offworld_host tests/loop_edge.txt build/host
+wait 4500
+tap LFO
+tap REC
+key w0 down 100
+wait 198
+key w0 up
+wait 1758
+tap REC
+expect loop 3
+expect ln1 1
+# a note recorded over the loop's end: it goes on into the next turn
+tap REC
+wait 1680
+key w4 down 100
+wait 598
+key w4 up
+tap REC
+expect ln1 2
+expect lstay 0
+wait 1418
+expect lon 1
+wait 200
+expect lon 2
+wait 400
+expect lon 0
+# a note held for more than a turn stays for good
+tap REC
+key w8 down 100
+wait 2500
+key w8 up
+wait 50
+expect lstay 1
+expect lon 1
+tap REC
+expect looprec 0
+# stop, start: from the loop's beginning
+tap PLAY
+expect loop 4
+expect lon 0
+wait 700
+tap PLAY
+expect loop 3
+expect lon 2
+# a MIDI note is recorded too
+tap REC
+midi 90 48 64
+wait 300
+midi 80 48 00
+wait 50
+tap REC
+expect ln1 4
+# the level and the mute by MIDI CC (44 TRACK, 45 PLAYS, 46 LEVEL, 47 LOOP)
+midi B0 2D 00
+wait 300
+expect lon 0
+midi B0 2D 7F
+midi B0 2F 00
+wait 50
+expect loop 4
+midi B0 2F 7F
+wait 50
+expect loop 3
+# EPIC: three notes a key
+tap HOME
+tap ARP
+tap LFO
+turn K1 2
+tap REC
+tapkey w2 100
+tap REC
+expect ln2 3
+# every track full: no crash (96 notes)
+turn K1 2
+tap REC
+strum 0 15 12
+strum 0 15 12
+strum 0 15 12
+strum 0 15 12
+tap REC
+shot edge.png
+expect track 2

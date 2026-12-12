@@ -1091,13 +1091,18 @@ static void lp_tick(void)
             int do_on = 0;
             if (q->live >= 0)            /* still being recorded */
                 continue;
+            if (q->len == LP_STAY) {     /* it stays: it sounds whenever the loop goes round (started, or no longer muted) */
+                if (!q->on && b >= q->from)
+                    lp_voice_on(t, i);
+                continue;
+            }
             if (b - 1u >= q->t0) {       /* the last moment before b that is its start */
                 on_t = b - 1u - (b - 1u - q->t0) % L;
-                do_on = on_t >= a && on_t >= q->from && !(q->len == LP_STAY && q->on);
+                do_on = on_t >= a && on_t >= q->from;
             }
             if (do_on)
                 lp_voice_on(t, i);
-            if (q->len == LP_STAY || !q->on)
+            if (!q->on)
                 continue;
             e = (q->t0 + q->len) % L;
             if (b - 1u >= e) {           /* and the last one that is its end */
