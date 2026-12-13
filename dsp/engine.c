@@ -136,6 +136,7 @@ typedef struct {
     /* SPACE */
     float size, t60, wet, damp_k, dsend, dfb;
     uint8_t freeze;
+    uint8_t m_sp, m_rn;                  /* SPACE and RAIN as asked, 0..127 (the room: who asks for the most) */
     /* RAIN */
     float hiss, drop_p, rumble, thunder_p;
     /* TONE and VIBRATO */
@@ -146,19 +147,23 @@ typedef struct {
 } prm_t;
 /* A sound a part (ENG_NP: the loop's tracks). P_next: written by the main loop (its seq odd while it writes); TV: the
  * render's copy (the target); PV: what the part's voices play, its continuous values gliding to TV a block at a time
- * (a preset changed: no jump, no click). P: the room (the effects, the rain), gliding to the sound of the part in
- * the hands, so another part picked moves the room there without a jump */
+ * (a preset changed: no jump, no click). A part's voices carry its ensemble, its delay send and its reverb send with
+ * them (voice_chunk), so a part sounds the same whichever part is in the hands. P: the room, the one reverb and the
+ * rain every part shares: its size, its length, its damping and the delay's feedback are those of the part in use
+ * that asks for the most SPACE, the rain that of the one that asks for the most RAIN; FREEZE is the hands' */
 static prm_t P, PV[ENG_NP], TV[ENG_NP], P_next[ENG_NP];
 static volatile uint32_t p_seq[ENG_NP], p_took[ENG_NP];
 static uint8_t cur_part;                 /* the main loop's: the part eng_sound and the notes go to */
 static volatile uint8_t live_part;       /* the render's: the part whose sound is the room's */
 static volatile float part_lvl[ENG_NP];  /* each part's level */
+static volatile uint32_t parts_used;     /* the parts that play besides the one in the hands */
 
 void eng_part(int part)
 {
     cur_part = (uint8_t)((uint32_t)part < ENG_NP ? part : 0);
     live_part = cur_part;
 }
+void eng_parts_used(uint32_t mask) { parts_used = mask & ((1u << ENG_NP) - 1u); }
 void eng_part_level(int part, float lvl)
 {
     if ((uint32_t)part < ENG_NP)
@@ -203,6 +208,8 @@ void eng_sound(int preset, const uint8_t m[4], float tone, float vib, int press,
     q->dsend = CURVE(SP_DSEND, sp);
     q->dfb = CURVE(SP_DFB, sp);
     q->freeze = m[2] >= 127u;
+    q->m_sp = m[2];
+    q->m_rn = m[3];
     q->hiss = CURVE(RN_HISS, rn);
     q->drop_p = CURVE(RN_DROPS, rn) / SR;
     q->rumble = CURVE(RN_RUMB, rn);
@@ -244,13 +251,27 @@ static void glide_to(prm_t *p, const prm_t *t)
     *p = c;
 }
 
-/* every part's sound to its target, and the room to the sound of the part in the hands */
+/* every part's sound to its target, and the room to what the parts in use ask for */
 static void params_glide(void)
 {
-    uint32_t k, lv = live_part;
-    for (k = 0; k < ENG_NP; k++)
+    static prm_t rt;                     /* (the audio interrupt's only: not on its stack) */
+    uint32_t k, lv = live_part < ENG_NP ? live_part : 0u, used = parts_used | (1u << lv), sp = lv, rn = lv;
+    for (k = 0; k < ENG_NP; k++) {
         glide_to(&PV[k], &TV[k]);
-    glide_to(&P, &TV[lv < ENG_NP ? lv : 0u]);
+        if (!(used >> k & 1u))
+            continue;
+        if (TV[k].m_sp > TV[sp].m_sp && !TV[k].freeze)   /* (a part left at FREEZE does not freeze the others' room) */
+            sp = k;
+        if (TV[k].m_rn > TV[rn].m_rn)
+            rn = k;
+    }
+    rt = TV[sp];
+    rt.hiss = TV[rn].hiss;
+    rt.drop_p = TV[rn].drop_p;
+    rt.rumble = TV[rn].rumble;
+    rt.thunder_p = TV[rn].thunder_p;
+    rt.freeze = TV[lv].freeze;
+    glide_to(&P, &rt);
 }
 
 /* ---------------------------------------------------------------- voices --- */
@@ -833,6 +854,7 @@ void eng_shed(void)                      /* (audio interrupt) the quietest voice
 /* --------------------------------------------------------------- effects --- */
 #define ENS_N 2048u                      /* the ensemble's line: 46 ms */
 static float ens_buf[ENS_N] PLAT_POOL;
+static float ens_buf2[ENS_N] PLAT_POOL; /* the same line again, for the share that goes on into the reverb */
 #define DL_L 15876u                      /* the delay: 0.36 s left, 0.54 s right */
 #define DL_R 23814u
 static int16_t dl_l[DL_L] PLAT_POOL, dl_r[DL_R] PLAT_POOL;
@@ -869,6 +891,7 @@ void eng_init(void)
     zero(V, sizeof V);
     zero(&E, sizeof E);
     zero(ens_buf, sizeof ens_buf);
+    zero(ens_buf2, sizeof ens_buf2);
     zero(dl_l, sizeof dl_l);
     zero(dl_r, sizeof dl_r);
     zero(rv_mem, sizeof rv_mem);
@@ -903,14 +926,25 @@ void eng_init(void)
     P = TV[0];
 }
 
-/* one voice's chunk: envelopes, pitches and the filter's coefficients, then CH samples into L / R */
-static void voice_chunk(voice_t *v, int slot, float *L, float *R, float lfo, float wow)
+#define NBLK 512u                        /* frames a block at most */
+/* what the voices give the effects, a block of each: the voices as they go out before the reverb (L, R), the share of
+ * that their parts send into the reverb (WL, WR), what goes into the ensemble (E) and the share of that sent on into
+ * the reverb (EW), and what goes into the delay (D). Each voice writes them with its part's amounts, so the effects
+ * are shared and yet a part keeps its own */
+enum { VB_L, VB_R, VB_WL, VB_WR, VB_E, VB_EW, VB_D, VB_N };
+static float vb[2][VB_N][NBLK];
+
+/* one voice's chunk: envelopes, pitches and the filter's coefficients, then CH samples into the block's buffers */
+static void voice_chunk(voice_t *v, int slot, float (*B)[NBLK], uint32_t at, float lfo, float wow)
 {
     float ea0, ea1, dea, f1, f2, fs, i1, i2, is, cents, fc, g, a1a, a2a, a3a, a1b, a2b, a3b, ka, pan, gl, gr, vamp;
     float pp, p_oct, p_amp, p_det, p_drv, drv;
     const prm_t *vp = &PV[v->part < ENG_NP ? v->part : 0u];   /* its part's sound */
     const float o2_lvl = vp->o2_lvl, o2_pw = vp->pw, sub_lvl = vp->sub;
     const int o2_pulse = vp->o2_pulse;
+    float *const oL = B[VB_L] + at, *const oR = B[VB_R] + at, *const oWL = B[VB_WL] + at, *const oWR = B[VB_WR] + at,
+                 *const oE = B[VB_E] + at, *const oEW = B[VB_EW] + at, *const oD = B[VB_D] + at;
+    float ens, g_l, g_r, g_wl, g_wr, g_e, g_ew, g_d;
     uint32_t s;
     /* the amp envelope (to the chunk's end; the samples ramp to it) */
     ea0 = v->ea;
@@ -983,6 +1017,15 @@ static void voice_chunk(voice_t *v, int slot, float *L, float *R, float lfo, flo
     gr = 1.0f + (pan < 0.0f ? pan : 0.0f) * 0.75f;
     vamp = 0.13f * (0.55f + 0.45f * v->vel) * p_amp * part_lvl[v->part < ENG_NP ? v->part : 0u];
     drv = vp->drive + p_drv;
+    /* its part's share of the shared effects: the ensemble (POWER: pressed harder, more of it), the reverb, the delay */
+    ens = vp->press == PRESS_POWER ? fm_minf(1.0f, vp->ens + 0.6f * pp) : vp->ens;
+    g_l = gl * (1.0f - 0.4f * ens);
+    g_r = gr * (1.0f - 0.4f * ens);
+    g_wl = g_l * vp->wet;
+    g_wr = g_r * vp->wet;
+    g_e = 0.5f * (gl + gr) * ens;
+    g_ew = g_e * vp->wet;
+    g_d = 0.5f * (gl + gr) * vp->dsend;
     /* every value that changes a chunk at a time glides across the chunk, sample by sample: the filter's
      * coefficients (a fast brass attack moves the cutoff octaves in a few ms) and the level (pressure) */
     {
@@ -1034,8 +1077,13 @@ static void voice_chunk(voice_t *v, int slot, float *L, float *R, float lfo, flo
         if (drv > 1.001f)
             y = fm_tanhf(y * drv) / drv * 1.4f;
         y *= amp;
-        L[s] += y * gl;
-        R[s] += y * gr;
+        oL[s] += y * g_l;
+        oR[s] += y * g_r;
+        oWL[s] += y * g_wl;
+        oWR[s] += y * g_wr;
+        oE[s] += y * g_e;
+        oEW[s] += y * g_ew;
+        oD[s] += y * g_d;
         }
     }
     v->a1 = flush_dn(v->a1);
@@ -1079,34 +1127,33 @@ static inline int16_t q16(float x)      /* a reverb sample: +-8, rounded off sof
 }
 
 /* the voices: a block's worth, chunk by chunk; half on the second core (its own buffers) */
-#define NBLK 512u                        /* frames a block at most */
 #define NCHK (NBLK / CH)
 #define NBLK_USE 256u                    /* the app's block (app.h APP_BLOCK): the pipeline needs them alike */
-static float vb_l[2][NBLK], vb_r[2][NBLK];
 static float blk_lfo[NCHK], blk_wow[NCHK];
 static uint32_t blk_n;
 
-static void voices_render(uint32_t from, uint32_t to, float *L, float *R)
+static void voices_render(uint32_t from, uint32_t to, float (*B)[NBLK])
 {
     uint32_t c, i, s;
-    for (s = 0; s < blk_n; s++)
-        L[s] = R[s] = 0.0f;
+    for (i = 0; i < VB_N; i++)
+        for (s = 0; s < blk_n; s++)
+            B[i][s] = 0.0f;
     for (c = 0; c * CH < blk_n; c++)
         for (i = from; i < to; i++)
             if (V[i].on)
-                voice_chunk(&V[i], (int)i, L + c * CH, R + c * CH, blk_lfo[c], blk_wow[c]);
+                voice_chunk(&V[i], (int)i, B, c * CH, blk_lfo[c], blk_wow[c]);
 }
 
 /* With two cores the work is a pipeline: the second core renders this block's voices while the first runs the
  * effects on the last block's (one block later: 5.8 ms). Each core then carries about half. One core: both here. */
 static uint8_t vb_w;                     /* the buffer the voices are written to this block */
 static uint8_t vb_full;                  /* the other one holds a block of voices, ready for the effects */
-static void job_voices(uint32_t arg) { voices_render(0, ENG_NV, vb_l[arg], vb_r[arg]); }
+static void job_voices(uint32_t arg) { voices_render(0, ENG_NV, vb[arg]); }
 
 void eng_render(int32_t *lr, uint32_t n, float gain)
 {
     uint32_t c0, s, i, c;
-    float lvl = 0.0f, pmax = 0.0f, ens;
+    float lvl = 0.0f;
     int on2;
     uint8_t rd;
     if (n > NBLK)
@@ -1129,29 +1176,23 @@ void eng_render(int32_t *lr, uint32_t n, float gain)
         blk_lfo[c] = fm_sin_turns(E.lfo);
         blk_wow[c] = 0.7f * fm_sin_turns(E.wow1) + 0.3f * fm_sin_turns(E.wow2);
     }
-    for (i = 0; i < ENG_NV; i++)         /* POWER: the hardest-pressed key opens the ensemble */
-        if (V[i].on && V[i].press > pmax)
-            pmax = V[i].press;
     on2 = plat_cpu2_on() && n == NBLK_USE && plat_cpu2_run(job_voices, vb_w);
     if (on2) {
         rd = (uint8_t)(vb_w ^ 1u);       /* the effects on the last block's voices, meanwhile */
         if (!vb_full) {
-            for (s = 0; s < n; s++)
-                vb_l[rd][s] = vb_r[rd][s] = 0.0f;
+            for (i = 0; i < VB_N; i++)
+                for (s = 0; s < n; s++)
+                    vb[rd][i][s] = 0.0f;
         }
     } else {
         job_voices(vb_w);
         rd = vb_w;
     }
-    ens = P.press == PRESS_POWER ? fm_minf(1.0f, P.ens + 0.6f * pmax * P.pamt) : P.ens;
     for (c0 = 0; c0 < n; c0 += CH) {
-        float L[CH], R[CH], ensd[3], rv_mod[8], dsend = P.dsend, dfb = P.dfb, wet = P.wet;
+        float ensd[3], rv_mod[8], dsend = P.dsend, dfb = P.dfb, wet = P.wet;
+        const float (*B)[NBLK] = (const float (*)[NBLK])vb[rd];
         uint32_t m = n - c0 < CH ? n - c0 : CH;
         world_chunk();
-        for (s = 0; s < m; s++) {
-            L[s] = vb_l[rd][c0 + s];
-            R[s] = vb_r[rd][c0 + s];
-        }
         /* the ensemble's three taps: 9 ms apart by a slow and a fast sway, a third of a turn apart */
         E.ens_ph += 0.55f * (float)CH / SR;
         if (E.ens_ph >= 1.0f)
@@ -1192,12 +1233,14 @@ void eng_render(int32_t *lr, uint32_t n, float gain)
             thunders++;
         }
         for (s = 0; s < m; s++) {
-            float msend, wsend, l = L[s], r = R[s], mono, t0, t1, t2, rain_l, rain_r, x, y[8], sum, wl, wr, rdl, rdr;
-            /* the ensemble */
-            mono = 0.5f * (l + r);
-            ens_buf[E.ens_w] = mono;
+            /* pl, pr: the voices before the reverb; sl, sr: the share of them their parts send into it; al, ar: what
+             * is not a part's (MEMORY's cloud, the rain, the world, the delay's repeats), which takes the room's */
+            float msend, wsend, l, r, pl, pr, sl, sr, al = 0.0f, ar = 0.0f, rain_l, rain_r, x, y[8], sum, wl, wr, rdl, rdr;
+            /* the ensemble: what the parts sent into it, and beside it the share that goes on into the reverb */
+            ens_buf[E.ens_w] = B[VB_E][c0 + s];
+            ens_buf2[E.ens_w] = B[VB_EW][c0 + s];
             {
-                float tap[3];
+                float tap[3], tapw[3];
                 for (i = 0; i < 3u; i++) {
                     float pos = (float)E.ens_w + (float)ENS_N - ensd[i], fr;
                     uint32_t i0, i1;
@@ -1207,18 +1250,18 @@ void eng_render(int32_t *lr, uint32_t n, float gain)
                     fr = pos - (float)i0;
                     i1 = i0 + 1u >= ENS_N ? 0u : i0 + 1u;
                     tap[i] = ens_buf[i0] + fr * (ens_buf[i1] - ens_buf[i0]);
+                    tapw[i] = ens_buf2[i0] + fr * (ens_buf2[i1] - ens_buf2[i0]);
                 }
-                t0 = tap[0];
-                t1 = tap[1];
-                t2 = tap[2];
+                pl = B[VB_L][c0 + s] + (tap[0] + 0.5f * tap[1]) * 0.8f;
+                pr = B[VB_R][c0 + s] + (tap[2] + 0.5f * tap[1]) * 0.8f;
+                sl = B[VB_WL][c0 + s] + (tapw[0] + 0.5f * tapw[1]) * 0.8f;
+                sr = B[VB_WR][c0 + s] + (tapw[2] + 0.5f * tapw[1]) * 0.8f;
             }
             if (++E.ens_w >= ENS_N)
                 E.ens_w = 0;
-            l = l * (1.0f - 0.4f * ens) + ens * (t0 + 0.5f * t1) * 0.8f;
-            r = r * (1.0f - 0.4f * ens) + ens * (t2 + 0.5f * t1) * 0.8f;
             /* MEMORY: what plays recorded; frozen, its cloud */
             msend = 0.0f;
-            memory_sample(0.5f * (l + r), &l, &r, &msend);
+            memory_sample(0.5f * (pl + pr), &al, &ar, &msend);
             /* the rain: hiss (a band of noise each side), drops (ticks, here and there), the city's rumble, thunder */
             rain_l = rain_r = 0.0f;
             if (P.hiss > 0.0f || E.th_on) {
@@ -1280,17 +1323,17 @@ void eng_render(int32_t *lr, uint32_t n, float gain)
                 rain_l += rum;
                 rain_r += rum;
             }
-            l += rain_l;
-            r += rain_r;
+            al += rain_l;
+            ar += rain_r;
             /* the world: the scene's sound */
-            world_sample(&l, &r, &wsend);
+            world_sample(&al, &ar, &wsend);
             /* the delay: ping-pong, each repeat darker */
             rdl = (float)dl_l[E.dl_wl] * (1.0f / 16384.0f);
             rdr = (float)dl_r[E.dl_wr] * (1.0f / 16384.0f);
             E.dl_lpl += 0.25f * (rdl - E.dl_lpl);
             E.dl_lpr += 0.25f * (rdr - E.dl_lpr);
             {
-                float in = 0.5f * (l + r) * dsend, a = (in + dfb * E.dl_lpr) * 16384.0f, b = dfb * E.dl_lpl * 16384.0f;
+                float in = B[VB_D][c0 + s] + 0.5f * (al + ar) * dsend, a = (in + dfb * E.dl_lpr) * 16384.0f, b = dfb * E.dl_lpl * 16384.0f;
                 dl_l[E.dl_wl] = (int16_t)(fm_tanhf(a * (1.0f / 32768.0f)) * 32767.0f);
                 dl_r[E.dl_wr] = (int16_t)(fm_tanhf(b * (1.0f / 32768.0f)) * 32767.0f);
             }
@@ -1298,11 +1341,11 @@ void eng_render(int32_t *lr, uint32_t n, float gain)
                 E.dl_wl = 0;
             if (++E.dl_wr >= DL_R)
                 E.dl_wr = 0;
-            l += 0.8f * E.dl_lpl;
-            r += 0.8f * E.dl_lpr;
+            al += 0.8f * E.dl_lpl;
+            ar += 0.8f * E.dl_lpr;
             /* the reverb: the input diffused (four all-passes), then eight lines mixed by a Householder matrix, each
              * damped; FREEZE: no input, no loss */
-            x = P.freeze ? 0.0f : (0.5f * (l + r) * 0.6f + 0.35f * (rain_l + rain_r) + 0.5f * wsend + 0.4f * msend);
+            x = P.freeze ? 0.0f : (0.3f * (sl + sr) + wet * (0.3f * (al + ar) + 0.35f * (rain_l + rain_r) + 0.5f * wsend + 0.4f * msend));
             for (i = 0; i < 4u; i++) {
                 float *b = ap_buf + E.ap_off[i], d = b[E.ap_w[i]], vv = x - 0.62f * d;
                 b[E.ap_w[i]] = vv;
@@ -1341,8 +1384,9 @@ void eng_render(int32_t *lr, uint32_t n, float gain)
             wl -= E.rv_hpl;
             E.rv_hpr += 0.008f * (wr - E.rv_hpr);
             wr -= E.rv_hpr;
-            l = l * (1.0f - 0.45f * wet) + wl * wet * 1.5f;
-            r = r * (1.0f - 0.45f * wet) + wr * wet * 1.5f;
+            /* (the reverb's input was each part's share already: it comes back whole) */
+            l = pl - 0.45f * sl + al * (1.0f - 0.45f * wet) + wl * 1.5f;
+            r = pr - 0.45f * sr + ar * (1.0f - 0.45f * wet) + wr * 1.5f;
             /* the master: a limiter that turns it down (fast down, slow back up: no distortion), then a soft edge at
              * the very top for what slips through */
             {

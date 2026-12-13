@@ -447,8 +447,9 @@ static int32_t accel(int k, int32_t e, int32_t mid, int32_t fast)
  * whole turn, stays for good: a drone under the rest; what DRONE or LOW HOLD held leaves the keys then, the loop has
  * it. With something sounding, REC takes it in from that moment.
  * The notes are kept as they were played (their time in ms: no grid, no tempo); glides and pressure are not recorded.
- * SPACE and RAIN are the room: one for every track, as the track in the hands has them. Nothing of the loop is saved:
- * it is gone when the FM-1 is switched off. */
+ * A track keeps its sound whatever is in the hands, its share of the chorus, the echo and the reverb too; the one
+ * reverb is as large as the track that asks for the most SPACE, the rain the rainiest track's (dsp/engine.c). Nothing
+ * of the loop is saved: it is gone when the FM-1 is switched off. */
 #define LP_TRACKS ENG_NP
 #define LP_NOTES 96                      /* notes a track */
 #define LP_ID 1000                       /* the loop's notes: 1000 + 96 x the track + the note's place */
@@ -1072,7 +1073,11 @@ static void lp_track(uint32_t t)
  * t = t0 (mod the length), its end when t = t0 + len (mod the length) */
 static void lp_tick(void)
 {
-    uint32_t a, b, t, i, L = lp.len;
+    uint32_t a, b, t, i, L = lp.len, used = 0;
+    for (t = 0; t < LP_TRACKS; t++)      /* the tracks that play: the room is as large as the one that asks for the most */
+        if (lp.n[t] && !lp.mute[t] && lp.state != LP_STOP)
+            used |= 1u << t;
+    eng_parts_used(used);
     if (lp.state != LP_RUN || !L)
         return;
     b = lp_clock() + 1u;

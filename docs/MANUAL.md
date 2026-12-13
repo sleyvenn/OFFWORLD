@@ -132,9 +132,15 @@ On this page the buttons are the loop's:
   whole turn of the loop. With DRONE or LOW HOLD: what they held leaves the keys then; the loop has it.
 - **With something sounding, REC takes it in from that moment.** A chord held by DRONE, LFO, REC, REC: it is in the
   loop, and the keys are free.
-- A track left keeps its preset, its four knobs, TONE and VIBRATO; picked again, it brings them back. A track not
-  used yet starts with the sound in the hands.
-- **SPACE and RAIN are the room**: there is one for every track, set as the track in the hands has it.
+- **A track keeps its sound**: its preset, its four knobs, TONE and VIBRATO, and with them how much of it goes into
+  the chorus, the echo and the reverb. Another track picked, or another preset there, does not change it. Picked
+  again, it brings its knobs back. A track not used yet starts with the sound in the hands.
+- **There is one reverb**: every track sends its own share into it, but its size and how long it rings are those of
+  the track that asks for the most SPACE (of the tracks that play, and the one in the hands). The rain is the
+  rainiest track's. So SPACE turned down on one track makes that track drier; the room stays as large as another
+  track needs it. FREEZE is the track in the hands'.
+- **To do a track again**: REC records on top of what is there. Hold REC for a second to empty the track, then
+  record it anew.
 - The eight voices are shared by every track and the keys: a ninth note takes the place of the oldest.
 - Notes are kept as played: no tempo, no grid. Glides and pressure are not recorded. 96 notes a track.
 - **The loop is not saved**: it is gone when the FM-1 is switched off.

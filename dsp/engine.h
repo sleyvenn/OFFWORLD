@@ -49,9 +49,12 @@ typedef struct {
 extern const preset_t PRESETS[NPRESETS];
 
 void eng_init(void);
-/* the part in the hands: eng_sound sets its sound, and the notes started after it play with it. Its SPACE, its RAIN
- * and its ensemble are the room's: there is one room for every part. A part keeps its sound when another is picked */
+/* the part in the hands: eng_sound sets its sound, and the notes started after it play with it. A part keeps its
+ * sound when another is picked: its timbre, its envelopes, and how much of it goes into the ensemble, the delay and
+ * the reverb. There is one reverb for every part: it is as large and rings as long as the part in use that asks for
+ * the most (eng_parts_used; the part in the hands counts), and the rain is the rainiest one's */
 void eng_part(int part);
+void eng_parts_used(uint32_t mask);      /* the parts that play besides the one in the hands: a bit each */
 void eng_part_level(int part, float lvl);   /* a part's level, 0..1 */
 /* what pressing a key harder does */
 enum { PRESS_OFF, PRESS_FILTER, PRESS_SWELL, PRESS_POWER, PRESS_VIBRATO, NPRESS };
