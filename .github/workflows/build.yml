@@ -44,6 +44,7 @@ jobs:
           build/host/offworld_host tests/midi.txt build/host
           build/host/offworld_host tests/loop.txt build/host
           build/host/offworld_host tests/loop_edge.txt build/host
+          build/host/offworld_host tests/loop_drone.txt build/host
 
       - name: JieLi toolchain
         run: fm1-base/tools/get_toolchain.sh "$HOME/.jieli"

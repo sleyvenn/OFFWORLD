@@ -51,10 +51,12 @@ extern const preset_t PRESETS[NPRESETS];
 void eng_init(void);
 /* the part in the hands: eng_sound sets its sound, and the notes started after it play with it. A part keeps its
  * sound when another is picked: its timbre, its envelopes, and how much of it goes into the ensemble, the delay and
- * the reverb. There is one reverb for every part: it is as large and rings as long as the part in use that asks for
- * the most (eng_parts_used; the part in the hands counts), and the rain is the rainiest one's */
+ * the reverb. There is one reverb for every part: its size and its length are one part's (eng_room: the first track
+ * that has notes, so that nothing done to another track changes it; none: the part in the hands). The rain is that
+ * of the rainiest part in use (eng_parts_used; the part in the hands counts) */
 void eng_part(int part);
 void eng_parts_used(uint32_t mask);      /* the parts that play besides the one in the hands: a bit each */
+void eng_room(int part);                 /* the part whose SPACE is the room's (-1: the one in the hands) */
 void eng_part_level(int part, float lvl);   /* a part's level, 0..1 */
 /* what pressing a key harder does */
 enum { PRESS_OFF, PRESS_FILTER, PRESS_SWELL, PRESS_POWER, PRESS_VIBRATO, NPRESS };

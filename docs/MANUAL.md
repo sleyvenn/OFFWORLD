@@ -136,9 +136,16 @@ On this page the buttons are the loop's:
   the chorus, the echo and the reverb. Another track picked, or another preset there, does not change it. Picked
   again, it brings its knobs back. A track not used yet starts with the sound in the hands.
 - **There is one reverb**: every track sends its own share into it, but its size and how long it rings are those of
-  the track that asks for the most SPACE (of the tracks that play, and the one in the hands). The rain is the
-  rainiest track's. So SPACE turned down on one track makes that track drier; the room stays as large as another
-  track needs it. FREEZE is the track in the hands'.
+  the first track that has notes, so that nothing done to another track changes it. On the other tracks SPACE sets
+  how much of the track goes into that room (and into the echo). With no notes on any track the room is the one in
+  the hands', as without the loop. The rain is the rainiest track's.
+- **DRONE and the tracks**: what DRONE (or LOW HOLD) holds belongs to the track it was played on. Pick another track
+  and it stays with the one you leave, with that track's sound, for good: no REC needed, and no loop. The keys are
+  free for the new track. So: DRONE on, a chord, TRACK to 2, another preset, another chord, TRACK to 3 ... To take
+  one away: its track, REC held for a second.
+- When all eight voices sound, a new note takes a voice of its own track first, so playing one track does not cut
+  another's notes short.
+- The page's name is said with the build of the loop ("LOOP V3").
 - **To do a track again**: REC records on top of what is there. Hold REC for a second to empty the track, then
   record it anew.
 - The eight voices are shared by every track and the keys: a ninth note takes the place of the oldest.

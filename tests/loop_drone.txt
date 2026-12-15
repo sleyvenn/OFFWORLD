@@ -1,0 +1,73 @@
+# LOOP and DRONE: what DRONE holds stays with the track that is left, with that track's sound
+#   build/host/offworld_host tests/loop_drone.txt build/host
+wait 4500
+tap PLAY
+expect drone 1
+tapkey w0 100
+wait 300
+expect latched 1
+expect deep 41
+# track 2 picked: the chord (and its deep root) is track 1's for good, the keys are free; no REC, no loop
+tap LFO
+turn K1 2
+expect track 1
+expect latched 0
+expect deep 0
+expect ln1 2
+expect lstay 2
+expect lon 2
+expect loop 0
+# another preset and another chord on track 2: track 1's notes are not replaced
+turn PRESET 2
+expect preset 2
+tapkey w4 100
+wait 300
+expect latched 128
+expect lon 2
+turn K1 2
+expect track 2
+expect latched 0
+expect ln2 2
+expect lstay 4
+wait 200
+expect lon 4
+shot loop-drones.png
+# track 1 back: its preset; track 2's drone plays on
+turn K1 -4
+expect track 0
+expect preset 0
+expect lon 4
+# PLAY on this page stops them, and starts them again (there is no loop yet)
+tap PLAY
+expect loop 4
+expect lon 0
+tap PLAY
+expect loop 0
+wait 100
+expect lon 4
+# now a loop on track 3, with its own length: the drones stay
+turn K1 4
+expect track 2
+tap HOME
+tap PLAY
+expect drone 0
+tap LFO
+tap REC
+expect loop 1
+key w8 down 100
+wait 400
+key w8 up
+wait 600
+tap REC
+expect loop 3
+expect ln3 1
+expect lstay 4
+wait 300
+# REC held: track 1's drone gone, the rest plays on
+turn K1 -4
+press REC
+wait 1100
+release REC
+expect ln1 0
+expect lstay 2
+expect loop 3

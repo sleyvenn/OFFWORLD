@@ -149,14 +149,16 @@ typedef struct {
  * render's copy (the target); PV: what the part's voices play, its continuous values gliding to TV a block at a time
  * (a preset changed: no jump, no click). A part's voices carry its ensemble, its delay send and its reverb send with
  * them (voice_chunk), so a part sounds the same whichever part is in the hands. P: the room, the one reverb and the
- * rain every part shares: its size, its length, its damping and the delay's feedback are those of the part in use
- * that asks for the most SPACE, the rain that of the one that asks for the most RAIN; FREEZE is the hands' */
+ * rain every part shares: its size, its length, its damping, the delay's feedback and FREEZE are one part's (room_part:
+ * the first track that has notes, so nothing done to another track moves it; none: the part in the hands), the rain
+ * that of the part in use that asks for the most RAIN */
 static prm_t P, PV[ENG_NP], TV[ENG_NP], P_next[ENG_NP];
 static volatile uint32_t p_seq[ENG_NP], p_took[ENG_NP];
 static uint8_t cur_part;                 /* the main loop's: the part eng_sound and the notes go to */
 static volatile uint8_t live_part;       /* the render's: the part whose sound is the room's */
 static volatile float part_lvl[ENG_NP];  /* each part's level */
 static volatile uint32_t parts_used;     /* the parts that play besides the one in the hands */
+static volatile int8_t room_part = -1;   /* the part whose SPACE is the room's (-1: the one in the hands) */
 
 void eng_part(int part)
 {
@@ -164,6 +166,7 @@ void eng_part(int part)
     live_part = cur_part;
 }
 void eng_parts_used(uint32_t mask) { parts_used = mask & ((1u << ENG_NP) - 1u); }
+void eng_room(int part) { room_part = (int8_t)((uint32_t)part < ENG_NP ? part : -1); }
 void eng_part_level(int part, float lvl)
 {
     if ((uint32_t)part < ENG_NP)
@@ -255,14 +258,12 @@ static void glide_to(prm_t *p, const prm_t *t)
 static void params_glide(void)
 {
     static prm_t rt;                     /* (the audio interrupt's only: not on its stack) */
-    uint32_t k, lv = live_part < ENG_NP ? live_part : 0u, used = parts_used | (1u << lv), sp = lv, rn = lv;
+    uint32_t k, lv = live_part < ENG_NP ? live_part : 0u, used = parts_used | (1u << lv), rn = lv;
+    int32_t rp = room_part;
+    uint32_t sp = (uint32_t)rp < ENG_NP ? (uint32_t)rp : lv;
     for (k = 0; k < ENG_NP; k++) {
         glide_to(&PV[k], &TV[k]);
-        if (!(used >> k & 1u))
-            continue;
-        if (TV[k].m_sp > TV[sp].m_sp && !TV[k].freeze)   /* (a part left at FREEZE does not freeze the others' room) */
-            sp = k;
-        if (TV[k].m_rn > TV[rn].m_rn)
+        if ((used >> k & 1u) && TV[k].m_rn > TV[rn].m_rn)
             rn = k;
     }
     rt = TV[sp];
@@ -270,7 +271,6 @@ static void params_glide(void)
     rt.drop_p = TV[rn].drop_p;
     rt.rumble = TV[rn].rumble;
     rt.thunder_p = TV[rn].thunder_p;
-    rt.freeze = TV[lv].freeze;
     glide_to(&P, &rt);
 }
 
@@ -464,17 +464,21 @@ static void start(int part, int id, float pitch, float vel, float from, float gl
                 }
         }
     }
-    {                                    /* all busy: the quietest let-go one, else the oldest */
-        float lo = 9.0f;
-        for (i = 0; i < ENG_NV; i++)
-            if (V[i].rel && V[i].ea < lo) {
-                lo = V[i].ea;
-                pick = i;
-            }
-        if (pick < 0) {
+    {                                    /* all busy: the quietest let-go one, else the oldest; of this part first, so
+                                          * that playing one track does not cut another track's notes short */
+        int own;
+        for (own = 1; own >= 0 && pick < 0; own--) {
+            float lo = 9.0f;
+            for (i = 0; i < ENG_NV; i++)
+                if (V[i].rel && V[i].ea < lo && (!own || V[i].part == part)) {
+                    lo = V[i].ea;
+                    pick = i;
+                }
+        }
+        for (own = 1; own >= 0 && pick < 0; own--) {
             uint32_t old = 0xFFFFFFFFu;
             for (i = 0; i < ENG_NV; i++)
-                if (V[i].born < old) {
+                if (V[i].born < old && (!own || V[i].part == part)) {
                     old = V[i].born;
                     pick = i;
                 }
@@ -913,6 +917,8 @@ void eng_init(void)
         off += AP_LEN[i];
     }
     q_w = q_r = 0;
+    room_part = -1;
+    parts_used = 0;
     E.gr_min = 1.0f;
     E.duck = 1.0f;
     for (i = ENG_NP; i-- > 0u;) {        /* every part as the first preset comes (the first one last: in the hands) */
