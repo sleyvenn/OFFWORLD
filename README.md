@@ -89,7 +89,7 @@ keeps its own knobs.
 | EDIT | The GLIDE page: LOW GLIDE, LOW MODE, GLIDE, MODE (again: back) |
 | FX | The WORLD page: CITY, STORY, LOGS, TIME |
 | ENV | The CUES page: CUE, FADE, HOLD, AUTO |
-| LFO | The LOOP page: TRACK, PLAYS, LEVEL, LOOP. There REC records (the first time: the loop's length; held 1 s: the track emptied), PLAY starts and stops the loop, SAVE held 1 s empties every track |
+| LFO | The LOOP page: TRACK, PLAYS, LEVEL, LOOP. Again: TEMPO: BPM, BARS, GRID, CLICK. There REC counts a bar in and records the track's bars (held 1 s: the track emptied), PLAY starts and stops the loop, SAVE held 1 s empties every track |
 | SAVE | What sounds kept as a cue |
 | REC | MEMORY (held 1 s: every note let go) |
 | HOME twice | The controls, drawn |

@@ -1,6 +1,9 @@
 # LOOP, the edges: a note over the loop's end, a note held for more than a turn, stop and start, MIDI, EPIC, a full track
 #   build/host/offworld_host tests/loop_edge.txt build/host
 wait 4500
+# FREE: no bars (tests/loop_bars.txt has them)
+midi B0 31 00
+wait 50
 tap LFO
 tap REC
 key w0 down 100

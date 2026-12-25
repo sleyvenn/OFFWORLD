@@ -12,6 +12,7 @@
 #define APP_SPLASH                       /* app_splash: the neon title, not the platform's page */
 #define APP_BLOCK 256u                   /* frames per audio block: 5.8 ms at 44.1 kHz (a drone: no hurry) */
 #define APP_OVERLOAD                     /* app_overload: the render over 90 % of its time: a voice let go */
+#define APP_TICK                         /* app_tick, 1 kHz: the loop's notes and the metronome leave on time */
 #define APP_TOUCH                        /* velocity from the keys (lib/touch.h): harder = brighter brass */
 #define APP_BATTERY_RAW                  /* plat_battery_raw, plat_battery_charging: the power cell on the screen */
 
@@ -34,6 +35,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12);
 void app_panic(void);
 void app_ui_init(void);
 void app_frame(void);
+void app_tick(void);
 void app_input_only(void);
 void app_say(const char *a, const char *b);
 void app_overload(void);

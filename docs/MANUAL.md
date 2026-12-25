@@ -104,57 +104,55 @@ every cue.
 
 ## 9b. LOOP (LFO)
 
-Four tracks of notes going round, each with its own sound. Play something, leave it going as a base, pick another
-track with another preset and play over it.
+Four tracks of notes going round in bars, each with its own sound. Record a base, pick another track with another
+preset and play over it. **LFO** opens the LOOP page; **LFO** again the TEMPO page, and back; **HOME** leaves.
 
-| Knob | Function |
+| LOOP page | Function |
 | --- | --- |
 | TRACK | The track in the hands, 1 to 4: the keys play it, PRESET and the knobs change its sound |
 | PLAYS | ON, or MUTE: the track is silent |
 | LEVEL | The track's level |
 | LOOP | RUN or STOP (as PLAY on this page) |
 
-On this page the buttons are the loop's:
+| TEMPO page | Function |
+| --- | --- |
+| BPM | 40 to 200. Everything recorded moves with it |
+| BARS | The track's length: 1, 2, 4, 8 or 16 bars of 4/4. Each track has its own. FREE (only with nothing recorded): no bars, see below |
+| GRID | Where the recorded notes go: OFF (as played), 1/4, 1/8, 1/16, 1/8 T (triplets) |
+| CLICK | The metronome: OFF, REC (counting in and recording), ON |
+
+On both pages the buttons are the loop's:
 
 | Button | Function |
 | --- | --- |
-| REC (tap) | Records. The first time: REC, play (the first note starts the loop), REC again: that was the loop's length, and it goes round. After that: REC records onto the track picked as the loop goes round; REC again ends it |
+| REC (tap) | Counts a bar in, records exactly the track's bars, stops by itself and goes round. With the loop going round already it starts at the next bar. Pressed again: it stops at once |
 | REC (hold 1 s) | The track picked emptied |
-| PLAY | The loop stops, and starts again from its beginning |
-| SAVE (hold 1 s) | Every track emptied; the next recording sets a new length |
+| PLAY | The loop stops, and starts again from its first beat |
+| SAVE (hold 1 s) | Every track emptied |
 
-1. Pick a preset and set the knobs. Press **LFO**, then **REC**, play, **REC**: track 1 goes round.
-2. Turn **TRACK** to 2. Turn **PRESET** to another sound (HOME for its four knobs, LFO to come back). Track 1 plays on
-   with its own.
-3. **REC**, play over it, **REC**.
+1. **LFO**, **LFO**: set BPM and BARS. **REC**, four clicks (4, 3, 2, 1 on the screen), play. It stops by itself and
+   goes round.
+2. **LFO**, turn **TRACK** to 2, turn **PRESET** to another sound. Track 1 plays on with its own.
+3. **REC**, play over it.
 
-- **A note still held when the recording ends stays for good**: a drone under the rest. So does a note held for a
-  whole turn of the loop. With DRONE or LOW HOLD: what they held leaves the keys then; the loop has it.
-- **With something sounding, REC takes it in from that moment.** A chord held by DRONE, LFO, REC, REC: it is in the
-  loop, and the keys are free.
+- A note played just before the first beat (up to half a beat) counts as on it. What is held already when the
+  recording starts is in from the first beat.
+- A note held to the end of the recording ends with the track and starts again with it.
+- REC on a track with notes adds to them. To do it again: hold REC for a second, then record.
+- BARS turned on a recorded track changes its length: shorter, the notes past the end wait, silent; longer again,
+  they are back.
 - **A track keeps its sound**: its preset, its four knobs, TONE and VIBRATO, and with them how much of it goes into
-  the chorus, the echo and the reverb. Another track picked, or another preset there, does not change it. Picked
-  again, it brings its knobs back. A track not used yet starts with the sound in the hands.
-- **There is one reverb**: every track sends its own share into it, but its size and how long it rings are those of
-  the first track that has notes, so that nothing done to another track changes it. On the other tracks SPACE sets
-  how much of the track goes into that room (and into the echo). With no notes on any track the room is the one in
-  the hands', as without the loop. The rain is the rainiest track's.
-- **DRONE and the tracks**: what DRONE (or LOW HOLD) holds belongs to the track it was played on. Pick another track
-  and it stays with the one you leave, with that track's sound, for good: no REC needed, and no loop. The keys are
-  free for the new track. So: DRONE on, a chord, TRACK to 2, another preset, another chord, TRACK to 3 ... To take
-  one away: its track, REC held for a second.
-- When all eight voices sound, a new note takes a voice of its own track first, so playing one track does not cut
-  another's notes short.
-- The page's name is said with the build of the loop ("LOOP V3").
-- **To do a track again**: REC records on top of what is there. Hold REC for a second to empty the track, then
-  record it anew.
-- The eight voices are shared by every track and the keys: a ninth note takes the place of the oldest.
-- Notes are kept as played: no tempo, no grid. Glides and pressure are not recorded. 96 notes a track.
-- **The loop is not saved**: it is gone when the FM-1 is switched off.
-- The screen shows the four tracks going round: the notes of each along the loop, a note that stays for good as a
-  line across, the track picked brighter, the loop's place a line (red while it records). "T2" beside the page's
-  name is the track in the hands.
-- MIDI CC 44-47 are this page's four knobs.
+  the chorus, the echo and the reverb. Another track picked, or another preset there, does not change it.
+- **There is one reverb**: its size and how long it rings are those of the first track that has notes. On the other
+  tracks SPACE sets how much of the track goes into that room. The rain is the rainiest track's.
+- **DRONE and the tracks**: what DRONE (or LOW HOLD) holds stays with its track when you pick another one, with that
+  track's sound, for good: a line across in the track. No REC needed, and no loop.
+- **FREE**: REC, play (the first note starts the loop), REC again: that was the length, for every track. No click, no
+  grid. A note still held when the recording ends stays for good.
+- The eight voices are shared by every track and the keys; a new note takes a voice of its own track first.
+- 96 notes a track. Glides and pressure are not recorded. **The loop is not saved**; the TEMPO page is.
+- The page's name is said with the build of the loop ("LOOP V4").
+- MIDI CC 44-47 are the LOOP page's four knobs, 48-51 the TEMPO page's.
 
 ## 10. The film
 
@@ -194,5 +192,6 @@ pages in their order, from CC 20 up; 0..127 spread over the knob's range.
 | WORLD | 36 | 37 | 38 | 39 |
 | CUES | 40 | 41 | 42 | 43 |
 | LOOP | 44 | 45 | 46 | 47 |
+| TEMPO | 48 | 49 | 50 | 51 |
 
 **PROGRAM CHANGE** 0..n picks the preset (1 = the second, and so on).

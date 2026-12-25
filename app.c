@@ -17,7 +17,7 @@
  *   SEQ             LOW HOLD: the low split's notes stay (a new low note replaces them); the right hand plays free
  *   ARP             EPIC: root, fifth and octave from one finger
  *   REC held 1 s    every note let go
- *   LFO             the LOOP page: four tracks of notes going round, each with its own sound. There: K1 TRACK, K2
+ *   LFO             the LOOP page (again: TEMPO: BPM, BARS, GRID, CLICK): four tracks of notes going round, each with its own sound. There: K1 TRACK, K2
  *                   PLAYS, K3 LEVEL, K4 LOOP; REC records (the first time: the loop's length), held 1 s: the track
  *                   emptied; PLAY starts and stops the loop; SAVE held 1 s: every track emptied
  * The melody: with the split on and FOLLOW on, the right hand plays in SCALE from the low split's note (the lowest
@@ -53,7 +53,8 @@ typedef struct {
     uint8_t cue_auto;
     uint8_t cue_n[NCUE];                 /* each cue's notes: how many, which (MIDI) */
     uint8_t cue_p[NCUE][CUE_NOTES];
-    uint8_t rsv[2];
+    uint8_t loop_bpm;                    /* the loop's tempo 40..200 (0: a record from before: LOOP_DEF) */
+    uint8_t loop_opt;                    /* its bars (bits 0..2: LP_BARS), grid (3..5: LP_GRID), click (6..7) */
 } settings_t;
 
 /* 0.1 .. 0.3's record (FOW1: eight presets, RAIN CITY the second; 48 bytes before GLIDE, 52 with it) */
@@ -104,6 +105,12 @@ static const char *const PRESS_NAME[NPRESS] = {"OFF", "FILTER", "SWELL", "POWER"
 static const char *const NOTE_NAME[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 
 /* --------------------------------------------------------------- settings --- */
+static void settings_loop(void)          /* the loop's tempo page, as it starts: 100 BPM, 4 bars, 1/16, click with REC */
+{
+    set.loop_bpm = 100;
+    set.loop_opt = 3u | 3u << 3 | 1u << 6;
+}
+
 static void settings_v4(void)            /* the parts 0.4 added, as they start */
 {
     uint32_t i;
@@ -115,6 +122,7 @@ static void settings_v4(void)            /* the parts 0.4 added, as they start *
     set.cue_auto = 0;
     for (i = 0; i < NCUE; i++)
         set.cue_n[i] = 0;
+    settings_loop();
 }
 
 static void settings_v2(void)            /* the parts 0.2 added, as they start */
@@ -168,7 +176,8 @@ static int settings_ok(void)
            set.split_key < NKEYS && set.scale < NSCALE && set.follow < NFOLLOW && set.press < NPRESS &&
            set.pamt <= 100u && set.glide_l <= 100u && set.glide_h <= 100u && set.mode_l < NGMODE && set.mode_h < NGMODE &&
            set.city <= 100u && set.story <= 1u && set.logs <= 1u && set.cue_fade <= 100u && set.cue_hold >= 4u &&
-           set.cue_hold <= 60u && set.cue_auto <= 1u && cues_ok();
+           set.cue_hold <= 60u && set.cue_auto <= 1u && set.loop_bpm >= 40u && set.loop_bpm <= 200u &&
+           (set.loop_opt & 7u) <= 5u && (set.loop_opt >> 3 & 7u) <= 4u && set.loop_opt >> 6 <= 2u && cues_ok();
 }
 
 static void settings_load(void)
@@ -183,6 +192,8 @@ static void settings_load(void)
     r = plat_store_load(OBJ_SETTINGS, &u, sizeof u);
     if (r == (int)sizeof(settings_t) && u.now.magic == SET_MAGIC) {
         set = u.now;
+        if (!set.loop_bpm)               /* (from before the tempo) */
+            settings_loop();
     } else if ((r == 48 || r == (int)sizeof(settings_v1_t)) && u.v1.magic == SET_MAGIC_V1) {
         /* an older OFFWORLD's: its knobs and settings kept, RAIN CITY (the second preset) gone */
         const settings_v1_t *o = &u.v1;
@@ -309,7 +320,7 @@ static void knobs_from_settings(void)
 }
 
 /* ---------------------------------------------------------------------- UI --- */
-enum { PG_MAIN, PG_SPLIT, PG_PRESS, PG_GLIDE, PG_WORLD, PG_CUES, PG_LOOP, NPAGE };
+enum { PG_MAIN, PG_SPLIT, PG_PRESS, PG_GLIDE, PG_WORLD, PG_CUES, PG_LOOP, PG_TEMPO, NPAGE };
 enum { SIDE_L, SIDE_R };
 static struct {
     char msg[2][24];
@@ -441,50 +452,76 @@ static int32_t accel(int k, int32_t e, int32_t mid, int32_t fast)
 }
 
 /* ------------------------------------------------------------------- the loop --- */
-/* LOOP (LFO): four tracks of notes going round, each with its own sound: a part of the engine, with the preset, the
- * knobs, TONE and VIBRATO it had when it was last in the hands. The keys play the track picked; the others play on.
- * The first recording sets the loop's length: REC, play, REC. After that REC records onto the track picked while the
- * loop goes round. A note still held when the recording ends (by a finger, by DRONE or by LOW HOLD), or held for a
- * whole turn, stays for good: a drone under the rest; what DRONE or LOW HOLD held leaves the keys then, the loop has
- * it. With something sounding, REC takes it in from that moment. Another track picked: what DRONE or LOW HOLD holds
- * stays with the track that is left, in the same way (no REC needed, and no loop: such notes sound whenever the loop
- * is not stopped).
- * The notes are kept as they were played (their time in ms: no grid, no tempo); glides and pressure are not recorded.
- * A track keeps its sound whatever is in the hands, its share of the chorus, the echo and the reverb too; the one
- * reverb is as large as the track that asks for the most SPACE, the rain the rainiest track's (dsp/engine.c). Nothing
- * of the loop is saved: it is gone when the FM-1 is switched off. */
-#define LP_VERSION "V3"                  /* said with the page's name: which build of the loop this is */
+/* LOOP (LFO; again: TEMPO): four tracks of notes going round, each with its own sound: a part of the engine, with the
+ * preset, the knobs, TONE and VIBRATO it had when it was last in the hands. The keys play the track picked; the others
+ * play on.
+ * In BARS (4/4): a track is 1, 2, 4, 8 or 16 bars long at the loop's tempo. REC counts a bar in (the loop going round
+ * already: to its next bar), records exactly the track's length and stops by itself; what was played goes to the GRID,
+ * and what is still held ends with the loop. Every length is a power of two of bars from the same first beat, so
+ * tracks of different lengths stay together.
+ * FREE (BARS turned down, before the first recording): no bars. REC, play, REC: that was the length, for every track.
+ * There a note still held when the recording ends, or held for a whole turn, stays for good.
+ * Another track picked: what DRONE or LOW HOLD holds stays with the track that is left, for good, a drone under the
+ * rest (no REC needed, and no loop: such notes sound whenever the loop is not stopped).
+ * Time is in ticks, 480 a beat, so another tempo moves everything together. The notes and the metronome leave from
+ * the 1 kHz tick (app_tick), not from the main loop, which draws for tens of ms at a time. The tick is an interrupt:
+ * while the main loop changes the loop's data it says so (LP_IN .. LP_OUT) and the tick waits for its next turn.
+ * Glides and pressure are not recorded. A track keeps its sound whatever is in the hands (dsp/engine.c). Nothing of the
+ * loop is saved but the TEMPO page: it is gone when the FM-1 is switched off. */
+#define LP_VERSION "V4"                  /* said with the page's name: which build of the loop this is */
 #define LP_TRACKS ENG_NP
 #define LP_NOTES 96                      /* notes a track */
 #define LP_ID 1000                       /* the loop's notes: 1000 + 96 x the track + the note's place */
-#define LP_MIN_MS 500u                   /* the shortest loop */
+#define LP_BEAT 480u                     /* ticks a beat */
+#define LP_BAR (4u * LP_BEAT)
+#define LP_MIN LP_BEAT                   /* the shortest FREE loop */
+#define LP_EARLY 240u                    /* a note this little before the recording's start is its first */
 #define LP_STAY 0xFFFFFFFFu              /* a note's length: it stays for good */
-enum { LP_EMPTY, LP_READY, LP_FIRST, LP_RUN, LP_STOP };   /* none; REC waits for a note; the first pass; round; still */
+enum { LP_EMPTY, LP_READY, LP_FIRST, LP_RUN, LP_STOP };   /* none; FREE: REC waits for a note, the first pass; round; still */
+static const uint8_t LP_BARS[6] = {0, 1, 2, 4, 8, 16};    /* (0: FREE) */
+static const uint16_t LP_GRID[5] = {0, 480, 240, 120, 160};
+static const char *const GRID_NAME[5] = {"OFF", "1/4", "1/8", "1/16", "1/8 T"};
+static const char *const CLICK_NAME[3] = {"OFF", "REC", "ON"};
+#define SET_BARS (set.loop_opt & 7u)
+#define SET_GRID (set.loop_opt >> 3 & 7u)
+#define SET_CLICK (set.loop_opt >> 6)
 typedef struct {
-    uint32_t t0;                         /* its start, ms into the loop */
-    uint32_t len;                        /* how long it sounds, ms (LP_STAY: for good) */
+    uint32_t t0;                         /* its start, ticks into the track */
+    uint32_t len;                        /* how long it sounds, ticks (LP_STAY: for good) */
     uint32_t from;                       /* the loop plays it from this moment of its clock (just recorded: not this turn) */
+    uint32_t ts;                         /* the moment it was played */
     int16_t live;                        /* while it is recorded: the id of the note played (-1: recorded) */
     uint8_t pitch, vel, on, rsv;
 } lp_note_t;
 static lp_note_t lp_notes[LP_TRACKS][LP_NOTES] PLAT_POOL;
 static struct {
     uint8_t state, rec, track, keeping;
+    uint8_t free;                        /* the loop there is has no bars: one length, any */
+    uint8_t armed;                       /* REC in bars: waiting for r0 */
+    uint8_t begin, over;                 /* the tick to the main loop: the recording began; it ended (2: notes were held) */
+    uint8_t capturing;
     uint8_t n[LP_TRACKS], mute[LP_TRACKS], level[LP_TRACKS];
     struct {                             /* a track's sound, as it was left */
         uint8_t has, preset, vib, m[4];
         int8_t tone;
     } snd[LP_TRACKS];
     uint32_t open;                       /* notes being recorded */
-    uint32_t len;                        /* the loop's length, ms (0: none yet) */
-    uint32_t t0;                         /* plat_ms where the loop's clock is 0 */
+    uint32_t len;                        /* the first track's length, ticks (0: no loop yet) */
+    uint32_t tl[LP_TRACKS];              /* each track's (0: none yet) */
+    uint32_t t0, base;                   /* the clock was at base when plat_ms was t0 */
     uint32_t done;                       /* the clock: everything before it is played */
+    uint32_t r0, r1;                     /* in bars: the recording's start and end (r1 0: until REC) */
+    uint32_t next_click;
 } lp;
+static volatile uint8_t lp_in;           /* the main loop is changing the loop's data */
+#define LP_IN() do { lp_in++; __asm__ volatile("" ::: "memory"); } while (0)
+#define LP_OUT() do { __asm__ volatile("" ::: "memory"); lp_in--; } while (0)
 
-static uint32_t lp_clock(void) { return plat_ms() - lp.t0; }
+static uint32_t lp_clock(void) { return lp.base + (plat_ms() - lp.t0) * set.loop_bpm / 125u; }
 static int lp_going(void) { return lp.state == LP_RUN || lp.state == LP_FIRST; }
 static uint32_t lp_any(void) { return (uint32_t)lp.n[0] + lp.n[1] + lp.n[2] + lp.n[3]; }
 static int lp_plays(void) { return lp_going() || (lp.state != LP_STOP && lp_any()); }   /* something of it sounds */
+static int lp_page(void) { return ui.page == PG_LOOP || ui.page == PG_TEMPO; }
 static int lp_id(uint32_t t, uint32_t i) { return LP_ID + (int)(t * LP_NOTES + i); }
 static void lp_halt(void);
 
@@ -495,21 +532,27 @@ static void lp_voice_on(uint32_t t, uint32_t i)
     q->on = 1;
 }
 
-/* a note being recorded ends now. stay: it was held to the end of the recording. sound: the loop plays it at once */
-static void lp_close(uint32_t t, uint32_t i, int stay, int sound_it)
+/* a note being recorded ends at now (the loop's clock). stay: it was held to the end of the recording (FREE: it stays
+ * for good). sound: the loop plays it at once */
+static void lp_close(uint32_t t, uint32_t i, uint32_t now, int stay, int sound_it)
 {
     lp_note_t *q = &lp_notes[t][i];
-    uint32_t el = lp_clock() + 1u - q->from;
+    uint32_t el = now + 1u > q->ts ? now + 1u - q->ts : 1u, L = lp.tl[t];
     q->live = -1;
     if (lp.open)
         lp.open--;
-    if (stay || (lp.len && el >= lp.len)) {
+    if (lp.keeping || (lp.free && (stay || (L && el >= L)))) {
         q->len = LP_STAY;
         q->from = 0;
         if (sound_it && lp.state != LP_STOP && !lp.mute[t])
             lp_voice_on(t, i);
-    } else
-        q->len = el ? el : 1u;
+    } else {
+        if (stay)                        /* (in bars, held to the end: to the track's end, from its place on the grid) */
+            el = now > q->from ? now - q->from : 1u;
+        if (L && el >= L)
+            el = L - 1u;
+        q->len = el < 30u ? 30u : el;
+    }
     ui.redraw = 1;
 }
 
@@ -518,50 +561,80 @@ static void lp_live_off(int id)          /* a played note ends: so does its reco
     uint32_t t, i;
     if (!lp.open)
         return;
+    LP_IN();
     for (t = 0; t < LP_TRACKS; t++)
         for (i = 0; i < lp.n[t]; i++)
             if (lp_notes[t][i].live == id)
-                lp_close(t, i, 0, 1);
+                lp_close(t, i, lp_clock(), 0, 1);
+    LP_OUT();
+}
+
+static uint32_t lp_quant(uint32_t a)     /* a moment of the clock to the grid */
+{
+    uint32_t g = lp.free ? 0u : LP_GRID[SET_GRID];
+    return g ? (a + g / 2u) / g * g : a;
 }
 
 static void lp_live_on(int id, float pitch, float vel)   /* a played note: onto the track picked, if it records */
 {
-    uint32_t t = lp.track, a;
+    uint32_t t = lp.track, a, at, i;
+    int early;
     lp_note_t *q;
-    if (lp.state == LP_READY && !lp.keeping) {   /* the first note starts the loop */
+    if (!lp.rec && !lp.armed && lp.state != LP_READY)
+        return;
+    LP_IN();
+    if (lp.state == LP_READY && !lp.keeping) {   /* FREE: the first note starts the loop */
         lp.state = LP_FIRST;
-        lp.rec = 1;
+        lp.rec = lp.free = 1;
         lp.t0 = plat_ms();
+        lp.base = 0;
         ui.redraw = 1;
     }
-    if (!lp.rec)
-        return;
+    a = lp_clock();
+    early = lp.armed && !lp.keeping && (int32_t)(lp.r0 - a) <= (int32_t)LP_EARLY;
+    if (!lp.rec && !early)
+        goto out;
+    if (lp.capturing)                    /* (it is in already) */
+        for (i = 0; i < lp.n[t]; i++)
+            if (lp_notes[t][i].live == id)
+                goto out;
     lp_live_off(id);                     /* (struck again: its last one ends here) */
     if (lp.n[t] >= LP_NOTES) {
         app_say("TRACK", "FULL");
-        return;
+        goto out;
     }
-    a = lp_clock();
-    q = &lp_notes[t][lp.n[t]++];
-    q->t0 = lp.len ? a % lp.len : a;
+    at = a;
+    if (!lp.free && !lp.keeping) {
+        at = lp_quant(a);
+        if (early || lp.capturing || at < lp.r0)
+            at = lp.r0;
+    }
+    q = &lp_notes[t][lp.n[t]];
+    q->t0 = lp.tl[t] ? at % lp.tl[t] : at;
     q->len = 0;
-    q->from = a + 1u;
+    q->ts = a;
+    q->from = (at > a ? at : a) + 1u;
     q->live = (int16_t)id;
     q->pitch = (uint8_t)clamp((int32_t)(pitch + 0.5f), 0, 127);
     q->vel = (uint8_t)clamp((int32_t)(vel * 127.0f + 0.5f), 1, 127);
     q->on = 0;
+    lp.n[t]++;
     lp.open++;
     ui.redraw = 1;
+out:
+    LP_OUT();
 }
 
 static void lp_let_go(void)              /* every note being recorded ends (all notes off) */
 {
     uint32_t t, i;
+    LP_IN();
     for (t = 0; t < LP_TRACKS && lp.open; t++)
         for (i = 0; i < lp.n[t]; i++)
             if (lp_notes[t][i].live >= 0)
-                lp_close(t, i, 0, 0);
+                lp_close(t, i, lp_clock(), 0, 0);
     lp.open = 0;
+    LP_OUT();
 }
 
 /* what the keys and MIDI play goes through here: to the engine (the part in the hands) and to the loop's recording */
@@ -876,24 +949,61 @@ static void all_off(void)
 static void lp_silence(uint32_t t)       /* a track's notes let go (they ring out) */
 {
     uint32_t i;
+    LP_IN();
     eng_notes_off(lp_id(t, 0), lp_id(t, LP_NOTES - 1u));
     for (i = 0; i < lp.n[t]; i++)
         lp_notes[t][i].on = 0;
+    LP_OUT();
 }
 
 static void lp_reset(void)               /* no loop: the next recording sets a new length */
 {
+    uint32_t t;
     lp.state = LP_EMPTY;
-    lp.rec = 0;
+    lp.rec = lp.armed = lp.begin = lp.over = lp.free = 0;
     lp.open = 0;
     lp.len = 0;
+    lp.r1 = 0;
+    for (t = 0; t < LP_TRACKS; t++)
+        lp.tl[t] = 0;
     ui.redraw = ui.head_redraw = 1;
 }
 
-static void lp_len_text(char *t)         /* the loop's length: "12.3 S" */
+/* in bars: a track with no notes going round has no length (it takes BARS when it is recorded); none has: no loop */
+static void lp_trim(void)
 {
-    uint32_t ds = (lp.len + 50u) / 100u;
+    uint32_t t, i, any = 0;
+    if (lp.free || lp.rec || lp.armed)
+        return;
+    for (t = 0; t < LP_TRACKS; t++) {
+        uint32_t m = 0;
+        for (i = 0; i < lp.n[t]; i++)
+            m |= lp_notes[t][i].len != LP_STAY;
+        if (!m)
+            lp.tl[t] = 0;
+        any |= m;
+    }
+    if (!any) {
+        lp.len = 0;
+        if (lp.state == LP_RUN)
+            lp.state = LP_EMPTY;
+    }
+}
+
+static void bars_text(uint32_t bars, char *t)
+{
+    int_text((int32_t)bars, t);
+    text_cat(t, bars == 1u ? " BAR" : " BARS");
+}
+
+static void lp_len_text(char *t)         /* the loop's length: "4 BARS", or FREE's "12.3 S" */
+{
+    uint32_t ds = (uint32_t)((float)lp.len * 1.25f / (float)set.loop_bpm + 0.5f);   /* tenths (125 / BPM ms a tick) */
     char d[3];
+    if (!lp.free) {
+        bars_text(lp.tl[lp.track] / LP_BAR, t);
+        return;
+    }
     int_text((int32_t)(ds / 10u), t);
     d[0] = '.';
     d[1] = (char)('0' + ds % 10u);
@@ -919,60 +1029,84 @@ static void lp_capture(uint32_t mask)
         lp_live_on(DEEP_ID, ui.deep, 0.65f);
 }
 
-/* the recording ends: what is still held stays for good; what only DRONE or LOW HOLD held is the loop's now */
-static void lp_rec_stop(int sound_it)
+static void lp_rec_after(int had)        /* a recording has ended: what only DRONE or LOW HOLD held is the loop's now */
 {
-    uint32_t t, i, had = lp.open;
-    for (t = 0; t < LP_TRACKS; t++)
-        for (i = 0; i < lp.n[t]; i++)
-            if (lp_notes[t][i].live >= 0)
-                lp_close(t, i, 1, sound_it);
-    lp.rec = 0;
-    lp.open = 0;
     if (had) {
         latched_release(ui.latched & ~ui.keys);
         root_update();
         deep_update();
     }
+    LP_IN();
+    lp_trim();
+    LP_OUT();
     ui.redraw = ui.head_redraw = 1;
+}
+
+/* the recording ends now (in bars it ends by itself, in lp_tick) */
+static void lp_rec_stop(int sound_it)
+{
+    uint32_t t, i, had = lp.open, now;
+    LP_IN();
+    now = lp_clock();
+    if (lp.armed)                        /* (it had not begun: a note played just before its start goes) */
+        while (lp.n[lp.track] && lp_notes[lp.track][lp.n[lp.track] - 1u].from > lp.r0)
+            lp.n[lp.track]--;
+    for (t = 0; t < LP_TRACKS; t++)
+        for (i = 0; i < lp.n[t]; i++)
+            if (lp_notes[t][i].live >= 0)
+                lp_close(t, i, now, 1, sound_it);
+    if (lp.armed)
+        had = 0;
+    lp.rec = lp.armed = lp.begin = lp.over = 0;
+    lp.open = 0;
+    lp.r1 = 0;
+    LP_OUT();
+    lp_rec_after(had != 0u);
 }
 
 static void lp_start(void)               /* the loop from its start (no loop yet: the notes that stay sound again) */
 {
     uint32_t t, i;
+    LP_IN();
     for (t = 0; t < LP_TRACKS; t++)
         for (i = 0; i < lp.n[t]; i++) {
             lp_notes[t][i].from = 0;
             lp_notes[t][i].on = 0;
         }
     lp.t0 = plat_ms();
-    lp.done = 0;
+    lp.base = lp.done = lp.next_click = 0;
     lp.state = lp.len ? LP_RUN : LP_EMPTY;
+    LP_OUT();
     ui.redraw = 1;
 }
 
 static void lp_clear_all(void)
 {
     uint32_t t;
+    LP_IN();
     for (t = 0; t < LP_TRACKS; t++) {
         lp_silence(t);
         lp.n[t] = 0;
     }
     lp_reset();
+    LP_OUT();
 }
 
 static void lp_clear_track(uint32_t t)
 {
-    uint32_t i, any = 0;
+    uint32_t i;
+    LP_IN();
+    if (lp.armed || (lp.rec && lp.r1))   /* (in bars: a recording going on ends) */
+        lp_rec_stop(0);
     lp_silence(t);
     for (i = 0; i < lp.n[t]; i++)
         if (lp_notes[t][i].live >= 0 && lp.open)
             lp.open--;
     lp.n[t] = 0;
-    for (i = 0; i < LP_TRACKS; i++)
-        any |= lp.n[i];
-    if (!any)                            /* nothing left: no loop */
+    if (!lp_any())                       /* nothing left: no loop */
         lp_reset();
+    lp_trim();
+    LP_OUT();
     ui.redraw = 1;
 }
 
@@ -986,29 +1120,81 @@ static void lp_halt(void)                /* the loop stands still (its notes kep
         lp_first_done();
     if (lp.state != LP_RUN && !(lp.state == LP_EMPTY && lp_any()))
         return;
-    if (lp.rec || lp.open)
+    LP_IN();
+    if (lp.rec || lp.open || lp.armed)
         lp_rec_stop(0);
     for (t = 0; t < LP_TRACKS; t++)
         lp_silence(t);
-    lp.state = LP_STOP;
+    lp.state = lp_any() ? LP_STOP : LP_EMPTY;
+    LP_OUT();
     ui.redraw = 1;
 }
 
-static void lp_first_done(void)          /* the first pass ends: its length is the loop's, and it goes round */
+static void lp_first_done(void)          /* FREE: the first pass ends: its length is the loop's, and it goes round */
 {
-    uint32_t l = lp_clock();
+    uint32_t l, i;
     char t[16];
-    lp.len = l < LP_MIN_MS ? LP_MIN_MS : l;
+    LP_IN();
+    l = lp_clock();
+    lp.len = l < LP_MIN ? LP_MIN : l;
+    for (i = 0; i < LP_TRACKS; i++)
+        lp.tl[i] = lp.len;
     lp.done = l;                         /* (the next turn's first moment is still to come: a note at 0 plays) */
     lp.state = LP_RUN;
     lp_rec_stop(1);
+    LP_OUT();
     lp_len_text(t);
     app_say("LOOP", t);
 }
 
+static void lp_track_text(char *t)       /* t: room for 12 */
+{
+    t[0] = 0;
+    text_cat(t, "TRACK ");
+    int_text((int32_t)lp.track + 1, t + 6);
+}
+
+/* REC in bars: a bar counted in, or to the loop's next bar (at least a beat away); then the track's length, no more */
+static void lp_arm(void)
+{
+    uint32_t t = lp.track, c;
+    char s[12];
+    LP_IN();
+    if (lp.state == LP_STOP)             /* (from the start, its notes from the recording's first beat on) */
+        lp_start();
+    if (!lp.tl[t])
+        lp.tl[t] = LP_BARS[SET_BARS ? SET_BARS : 3u] * LP_BAR;
+    if (lp.state == LP_RUN && lp.done) {
+        c = lp_clock();
+        lp.r0 = (c + LP_BEAT) / LP_BAR * LP_BAR + LP_BAR;
+    } else {
+        lp.r0 = lp.done = 16u * LP_BAR;  /* (every length's first beat) */
+        lp.base = lp.next_click = lp.r0 - LP_BAR;
+        lp.t0 = plat_ms();
+        lp.state = LP_RUN;
+    }
+    if (!lp.len)
+        lp.len = lp.tl[t];
+    lp.r1 = lp.r0 + lp.tl[t];
+    lp.begin = lp.over = 0;
+    lp.armed = 1;
+    LP_OUT();
+    lp_track_text(s);
+    app_say(s, "COUNT IN");
+}
+
 static void lp_rec_tap(void)             /* REC on the LOOP page */
 {
-    char t[12] = "TRACK ";
+    char t[12];
+    ui.redraw = 1;
+    if (lp.len ? !lp.free : SET_BARS != 0u) {
+        if (lp.armed || lp.rec) {
+            lp_rec_stop(1);
+            app_say("LOOP REC", "OFF");
+        } else
+            lp_arm();
+        return;
+    }
     if (lp.state == LP_STOP)
         lp_start();
     if (lp.state == LP_EMPTY) {
@@ -1026,10 +1212,9 @@ static void lp_rec_tap(void)             /* REC on the LOOP page */
     } else {
         lp.rec = 1;
         lp_capture(~0u);
-        int_text((int32_t)lp.track + 1, t + 6);
+        lp_track_text(t);
         app_say("LOOP REC", t);
     }
-    ui.redraw = 1;
 }
 
 static void lp_play_tap(void)            /* PLAY on the LOOP page */
@@ -1053,24 +1238,28 @@ static void lp_play_tap(void)            /* PLAY on the LOOP page */
     ui.redraw = 1;
 }
 
-/* another track in the hands: the one left keeps its sound (and plays on with it), the one picked brings its own back
- * (a track not used yet starts with the sound in the hands) */
 /* what DRONE or LOW HOLD holds (no finger on it) goes into the track picked, for good, and leaves the keys: it plays
  * on with that track's sound when another is picked. A recording going on ends there */
 static void lp_keep_held(void)
 {
-    uint32_t hold = ui.latched & ui.sounding & ~ui.keys;
-    if (lp.state == LP_STOP || (!hold && !lp.open && !lp.rec))   /* (stopped: they stay on the keys) */
-        return;
+    uint32_t hold;
     if (lp.state == LP_FIRST)            /* (a first pass: that was it) */
         lp_first_done();
-    lp.keeping = 1;
-    lp.rec = 1;
+    if (lp.armed || lp.rec)
+        lp_rec_stop(1);
+    hold = ui.latched & ui.sounding & ~ui.keys;
+    if (lp.state == LP_STOP || !hold)    /* (stopped: they stay on the keys) */
+        return;
+    LP_IN();
+    lp.keeping = lp.rec = 1;
     lp_capture(hold);
-    lp.keeping = 0;
     lp_rec_stop(1);
+    lp.keeping = 0;
+    LP_OUT();
 }
 
+/* another track in the hands: the one left keeps its sound (and plays on with it), the one picked brings its own back
+ * (a track not used yet starts with the sound in the hands) */
 static void lp_track(uint32_t t)
 {
     uint32_t o = lp.track, k;
@@ -1098,12 +1287,50 @@ static void lp_track(uint32_t t)
     ui.redraw = 1;
 }
 
-/* the loop's clock moves on: the notes whose start or end it passed. A moment t of the clock is a note's start when
- * t = t0 (mod the length), its end when t = t0 + len (mod the length) */
-static void lp_tick(void)
+/* the TEMPO page */
+static void lp_set_bpm(uint32_t v)       /* the loop goes on from where it is, at the new tempo */
 {
-    uint32_t a, b, t, i, L = lp.len, used = 0;
+    LP_IN();
+    lp.base = lp_clock();
+    lp.t0 = plat_ms();
+    set.loop_bpm = (uint8_t)v;
+    LP_OUT();
+}
+static uint32_t lp_bars_get(void)        /* the track picked's bars; it has none yet: those it will have */
+{
+    uint32_t i, L = lp.tl[lp.track];
+    if (lp.free && lp.len)
+        return 0;
+    for (i = 1; i < 6u; i++)
+        if (L == LP_BARS[i] * LP_BAR)
+            return i;
+    return SET_BARS;
+}
+/* the track picked's length, and that of the ones recorded after it. Its notes past a shorter end wait, silent */
+static void lp_bars_set(uint32_t v)
+{
+    uint32_t t = lp.track;
+    if (lp.len && (lp.free || lp.rec || lp.armed))
+        return;
+    if (lp.len && !v)
+        v = 1;
+    set.loop_opt = (uint8_t)((set.loop_opt & ~7u) | v);
+    if (lp.tl[t]) {
+        LP_IN();
+        lp_silence(t);
+        lp.tl[t] = LP_BARS[v] * LP_BAR;
+        LP_OUT();
+    }
+}
+
+/* 1 kHz, in the timer interrupt. The loop's clock moves on: the notes whose start or end it passed; the metronome; in
+ * bars, the recording's start and its end. What else those two need is done by the main loop (lp_poll) */
+void app_tick(void)
+{
+    uint32_t a, b, t, i, used = 0, ms;
     int room = -1;
+    if (lp_in || eng_busy())             /* (the main loop is in the middle of it: the next tick does this one's too) */
+        return;
     for (t = 0; t < LP_TRACKS; t++) {    /* the tracks that play (the rain: the rainiest one's); the room is the first
                                           * track's that has notes, so nothing done to another track changes it */
         if (lp.n[t] && room < 0)
@@ -1119,43 +1346,95 @@ static void lp_tick(void)
         for (i = 0; i < lp.n[t] && !lp.mute[t]; i++)
             if (lp_notes[t][i].live < 0 && lp_notes[t][i].len == LP_STAY && !lp_notes[t][i].on)
                 lp_voice_on(t, i);
-    if (lp.state != LP_RUN || !L)
+    if (lp.state != LP_RUN || !lp.len)
         return;
+    ms = plat_ms() - lp.t0;
+    if (ms >= 60000u) {                  /* (the clock's reference moved up, by whole ticks) */
+        ms -= ms % 125u;
+        lp.base += ms / 125u * set.loop_bpm;
+        lp.t0 += ms;
+    }
     b = lp_clock() + 1u;
+    if (!lp.free)
+        while (b > lp.next_click) {      /* the metronome */
+            if ((SET_CLICK == 2u || (SET_CLICK == 1u && (lp.armed || lp.rec))) && b - lp.next_click < LP_BEAT &&
+                !(lp.rec && lp.r1 && lp.next_click >= lp.r1))
+                eng_click(lp.next_click % LP_BAR == 0u);
+            lp.next_click += LP_BEAT;
+        }
+    if (lp.armed && b > lp.r0) {
+        lp.armed = 0;
+        lp.rec = lp.begin = 1;
+    }
+    if (lp.rec && lp.r1 && b > lp.r1) {
+        lp.over = lp.open ? 2u : 1u;
+        for (t = 0; t < LP_TRACKS; t++)
+            for (i = 0; i < lp.n[t]; i++)
+                if (lp_notes[t][i].live >= 0)
+                    lp_close(t, i, lp.r1, 1, 0);
+        lp.rec = 0;
+        lp.open = 0;
+        lp.r1 = 0;
+    }
     a = lp.done;
     if (b <= a)
         return;
-    if (b - a > L)                       /* (the frame took longer than the loop: one turn at most) */
-        a = b - L;
     lp.done = b;
-    for (t = 0; t < LP_TRACKS; t++) {
-        if (lp.mute[t])
+    for (t = 0; t < LP_TRACKS; t++) {    /* from a up to b: what starts and ends in there */
+        uint32_t L = lp.tl[t], a0 = a, w, pa;
+        if (lp.mute[t] || !L || !lp.n[t])
             continue;
+        if (b - a0 > L)                  /* (late by more than a turn: one turn at most) */
+            a0 = b - L;
+        w = b - a0;
+        pa = a0 % L;
         for (i = 0; i < lp.n[t]; i++) {
             lp_note_t *q = &lp_notes[t][i];
-            uint32_t on_t = 0, e;
-            int do_on = 0;
-            if (q->live >= 0)            /* still being recorded */
+            uint32_t d, e;
+            int do_on;
+            if (q->live >= 0 || q->len == LP_STAY || q->t0 >= L)   /* (being recorded; above; past a shortened end) */
                 continue;
-            if (q->len == LP_STAY)       /* (it stays: above) */
-                continue;
-            if (b - 1u >= q->t0) {       /* the last moment before b that is its start */
-                on_t = b - 1u - (b - 1u - q->t0) % L;
-                do_on = on_t >= a && on_t >= q->from;
-            }
+            d = q->t0 >= pa ? q->t0 - pa : q->t0 + L - pa;
+            do_on = d < w && a0 + d + 1u > q->from;
             if (do_on)
                 lp_voice_on(t, i);
             if (!q->on)
                 continue;
-            e = (q->t0 + q->len) % L;
-            if (b - 1u >= e) {           /* and the last one that is its end */
-                uint32_t off_t = b - 1u - (b - 1u - e) % L;
-                if (off_t >= a && !(do_on && off_t < on_t)) {   /* (an end before this start: the last turn's) */
-                    eng_note_off(lp_id(t, i));
-                    q->on = 0;
-                }
+            e = q->t0 + (q->len < L ? q->len : L - 1u);
+            if (e >= L)
+                e -= L;
+            e = e >= pa ? e - pa : e + L - pa;
+            if (e < w && !(do_on && e < d)) {   /* (an end before this start: the last turn's) */
+                eng_note_off(lp_id(t, i));
+                q->on = 0;
             }
         }
+    }
+}
+
+static void lp_poll(void)                /* the main loop: what the recording's start and end in lp_tick leave to do */
+{
+    if (lp.begin) {
+        lp.begin = 0;
+        if (lp.rec) {                    /* what sounds already is in from the first beat */
+            char t[12];
+            lp.capturing = 1;
+            lp_capture(~0u);
+            lp.capturing = 0;
+            lp_track_text(t);
+            app_say(t, "RECORDING");
+        }
+    }
+    if (lp.over) {
+        int had = lp.over == 2u;
+        char t[16];
+        lp.over = 0;
+        lp_rec_after(had);
+        if (lp.tl[lp.track]) {
+            lp_len_text(t);
+            app_say("LOOP", t);
+        } else
+            app_say("LOOP", "NOTHING PLAYED");
     }
 }
 
@@ -1308,13 +1587,14 @@ static void weather(void)                /* the night moves on: the rain with it
 
 /* ------------------------------------------------------------------ pages --- */
 /* the knobs of SPLIT and PRESSURE: a value, its range, its text */
-static const char *const PAGE_NAME[NPAGE] = {"MAIN", "SPLIT", "PRESSURE", "GLIDE", "WORLD", "CUES", "LOOP"};
-static const char *const PK_NAME[6][4] = {{"SPLIT", "POINT", "SCALE", "FOLLOW"},
+static const char *const PAGE_NAME[NPAGE] = {"MAIN", "SPLIT", "PRESSURE", "GLIDE", "WORLD", "CUES", "LOOP", "TEMPO"};
+static const char *const PK_NAME[7][4] = {{"SPLIT", "POINT", "SCALE", "FOLLOW"},
                                           {"PRESSURE", "AMOUNT", "TONE", "VIBRATO"},
                                           {"LOW GLIDE", "LOW MODE", "GLIDE", "MODE"},
                                           {"CITY", "STORY", "LOGS", "TIME"},
                                           {"CUE", "FADE", "HOLD", "AUTO"},
-                                          {"TRACK", "PLAYS", "LEVEL", "LOOP"}};
+                                          {"TRACK", "PLAYS", "LEVEL", "LOOP"},
+                                          {"BPM", "BARS", "GRID", "CLICK"}};
 static void cue_play(uint32_t c);
 static void world_level(void);
 static void story_set(int32_t step);
@@ -1332,15 +1612,17 @@ static int32_t pk_get(int pg, int k)
         return k == 0 ? ui.cue_sel : k == 1 ? set.cue_fade : k == 2 ? set.cue_hold : set.cue_auto;
     if (pg == PG_LOOP)
         return k == 0 ? lp.track : k == 1 ? !lp.mute[lp.track] : k == 2 ? lp.level[lp.track] : lp_plays();
+    if (pg == PG_TEMPO)
+        return k == 0 ? set.loop_bpm : k == 1 ? (int32_t)lp_bars_get() : k == 2 ? (int32_t)SET_GRID : (int32_t)SET_CLICK;
     return k == 0 ? set.press : k == 1 ? set.pamt : k == 2 ? set.tone : set.vib;
 }
 
 static void pk_range(int pg, int k, int32_t *lo, int32_t *hi)
 {
-    static const int8_t LO[6][4] = {{0, 1, 0, 0}, {0, 0, -50, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 4, 0}, {0, 0, 0, 0}};
-    static const int8_t HI[6][4] = {{3, NKEYS - 1, NSCALE - 1, NFOLLOW - 1}, {NPRESS - 1, 100, 50, 100},
+    static const int8_t LO[7][4] = {{0, 1, 0, 0}, {0, 0, -50, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 4, 0}, {0, 0, 0, 0}, {40, 0, 0, 0}};
+    static const uint8_t HI[7][4] = {{3, NKEYS - 1, NSCALE - 1, NFOLLOW - 1}, {NPRESS - 1, 100, 50, 100},
                                     {100, NGMODE - 1, 100, NGMODE - 1}, {100, 1, 1, 71}, {NCUE, 100, 60, 1},
-                                    {LP_TRACKS - 1, 1, 100, 1}};
+                                    {LP_TRACKS - 1, 1, 100, 1}, {200, 5, 4, 2}};
     *lo = LO[pg - 1][k];
     *hi = HI[pg - 1][k];
 }
@@ -1387,7 +1669,17 @@ static void pk_text(int pg, int k, char *t)
             int_text(v, t);
             text_cat(t, "%");
         } else
-            text_cat(t, lp.state == LP_EMPTY && lp_any() ? "DRONES" : ST[lp.state]);   /* (no loop yet, but notes that stay) */
+            text_cat(t, lp.armed ? "COUNT" : lp.rec ? "REC" : lp.state == LP_EMPTY && lp_any() ? "DRONES" : ST[lp.state]);   /* (no loop yet, but notes that stay) */
+    } else if (pg == PG_TEMPO) {
+        if (k == 0)
+            int_text(v, t);
+        else if (k == 1) {
+            if (v)
+                bars_text(LP_BARS[v], t);
+            else
+                text_cat(t, "FREE");
+        } else
+            text_cat(t, k == 2 ? GRID_NAME[v] : CLICK_NAME[v]);
     } else if (pg == PG_CUES) {
         if (k == 0) {
             if (!v)
@@ -1482,9 +1774,11 @@ static void pk_set(int pg, int k, int32_t v)
         if (k == 0)
             lp_track((uint32_t)v);
         else if (k == 1) {
+            LP_IN();
             lp.mute[lp.track] = (uint8_t)!v;
             if (!v)
                 lp_silence(lp.track);
+            LP_OUT();
         } else if (k == 2) {
             lp.level[lp.track] = (uint8_t)v;
             eng_part_level(lp.track, (float)v / 100.0f);
@@ -1492,6 +1786,15 @@ static void pk_set(int pg, int k, int32_t v)
             lp_start();
         else if (!v)
             lp_halt();
+    } else if (pg == PG_TEMPO) {
+        if (k == 0)
+            lp_set_bpm((uint32_t)v);
+        else if (k == 1)
+            lp_bars_set((uint32_t)v);
+        else if (k == 2)
+            set.loop_opt = (uint8_t)((set.loop_opt & ~(7u << 3)) | (uint32_t)v << 3);
+        else
+            set.loop_opt = (uint8_t)((set.loop_opt & 63u) | (uint32_t)v << 6);
     } else if (pg == PG_CUES) {
         if (k == 0) {
             ui.cue_sel = (uint8_t)v;
@@ -1537,7 +1840,7 @@ static void page_knob(int k, int32_t e)
     int pg = ui.page;
     int32_t lo, hi, v = pk_get(pg, k), list = (pg == PG_SPLIT && k != 1) || (pg == PG_PRESS && k == 0) || (pg == PG_GLIDE && (k & 1)) ||
                                                  (pg == PG_WORLD && (k == 1 || k == 2)) || (pg == PG_CUES && (k == 0 || k == 3)) ||
-                                                 (pg == PG_LOOP && k != 2);
+                                                 (pg == PG_LOOP && k != 2) || (pg == PG_TEMPO && k != 0);
     pk_range(pg, k, &lo, &hi);
     if (list) {                          /* a list: two detents a step */
         ui.enc_acc[k] += e;
@@ -1715,7 +2018,7 @@ static void input(void)
             ui.redraw = ui.head_redraw = 1;
             continue;
         }
-        if (k == B_PLAY && ui.page == PG_LOOP)   /* on the LOOP page: the loop starts and stops */
+        if (k == B_PLAY && lp_page())    /* on the LOOP and TEMPO pages: the loop starts and stops */
             lp_play_tap();
         else if (k == B_PLAY) {
             ui.drone = (uint8_t)!ui.drone;
@@ -1745,7 +2048,7 @@ static void input(void)
         else if (k == B_ENV)
             page_go(ui.page == PG_CUES ? PG_MAIN : PG_CUES);
         else if (k == B_LFO)
-            page_go(ui.page == PG_LOOP ? PG_MAIN : PG_LOOP);
+            page_go(ui.page == PG_LOOP ? PG_TEMPO : PG_LOOP);   /* (HOME: back to MAIN) */
         else if (k == B_HOME) {
             if (now - ui.home_last < 400u) {   /* twice: the controls, drawn */
                 ui.sheet = 1;
@@ -1783,7 +2086,7 @@ static void input(void)
             ui.cue_sel = 0;
             dirty();
             app_say("CUES", "CLEARED");
-        } else if (ui.page == PG_LOOP && now - ui.save_t >= 1000u) {   /* held 1 s on LOOP: every track emptied */
+        } else if (lp_page() && now - ui.save_t >= 1000u) {   /* held 1 s on LOOP: every track emptied */
             ui.save_t = 0;
             lp_clear_all();
             app_say("LOOP", "CLEARED");
@@ -1792,7 +2095,7 @@ static void input(void)
     if (ui.rec_t) {
         if (!(btn >> B_REC & 1u)) {      /* a tap: MEMORY, the last seconds frozen / let go; on LOOP: it records */
             ui.rec_t = 0;
-            if (ui.page == PG_LOOP)
+            if (lp_page())
                 lp_rec_tap();
             else {
                 ui.memory = (uint8_t)!ui.memory;
@@ -1801,7 +2104,7 @@ static void input(void)
             }
         } else if (now - ui.rec_t >= 1000u) {
             ui.rec_t = 0;
-            if (ui.page == PG_LOOP) {    /* held 1 s on LOOP: the track picked emptied */
+            if (lp_page()) {             /* held 1 s on LOOP: the track picked emptied */
                 char t[12] = "TRACK ";
                 int_text((int32_t)lp.track + 1, t + 6);
                 lp_clear_track(lp.track);
@@ -1887,7 +2190,7 @@ static void scale_marks(uint32_t *roots, uint32_t *marks)
 static void lights(void)
 {
     uint32_t btn = 0, dimb;
-    if (ui.page == PG_LOOP ? lp_plays() : ui.drone)   /* (on the LOOP page PLAY is the loop's) */
+    if (lp_page() ? lp_plays() : ui.drone)   /* (on the LOOP page PLAY is the loop's) */
         btn |= LED_PLAY_GREEN;
     if (ui.lowhold)
         btn |= 1u << B_SEQ;
@@ -1903,9 +2206,9 @@ static void lights(void)
         btn |= 1u << B_FX;
     if (ui.page == PG_CUES)
         btn |= 1u << B_ENV;
-    if (ui.page == PG_LOOP)
+    if (lp_page())
         btn |= 1u << B_LFO;
-    if (ui.memory || lp.rec || (lp.state == LP_READY && (plat_ms() / 250u & 1u)))   /* (waiting for a note: it blinks) */
+    if (ui.memory || lp.rec || ((lp.state == LP_READY || lp.armed) && (plat_ms() / 250u & 1u)))   /* (waiting for a note: it blinks) */
         btn |= 1u << B_REC;
     if (set.octave < 0)
         btn |= 1u << B_OCTDN;
@@ -1925,7 +2228,11 @@ static void lights(void)
     }
 }
 
-void app_input_only(void) { input(); }
+void app_input_only(void)
+{
+    input();
+    lp_poll();
+}
 
 /* ------------------------------------------------------------------ drawing --- */
 static void ctext(int32_t cx, int32_t y, const felucca_font_t *f, const char *s, uint16_t c)
@@ -2312,29 +2619,38 @@ static void draw_cues(void)              /* the CUES page: the eight cues, big, 
     }
 }
 
-/* the LOOP page: the four tracks going round, where the keyboard was. A track's notes along the loop's time (higher
- * notes higher; a note that stays for good a line across), the track picked brighter, the loop's place a line
- * (red while it records) */
+/* the LOOP and TEMPO pages: the four tracks going round, where the keyboard was. A track's notes along its own length
+ * (higher notes higher; a note that stays for good a line across), its bars marked, its place a line (red while it
+ * records), the track picked brighter. Counting in: the beats left */
 static void draw_loop(void)
 {
-    uint32_t t, i, now_a = lp_going() ? lp_clock() : 0u;
-    uint32_t span = lp.len ? lp.len : now_a < 3000u ? 4000u : now_a + now_a / 3u, head = lp.len ? now_a % lp.len : now_a;
+    uint32_t t, i, now_a = lp_going() ? lp_clock() : 0u, first = now_a < 3000u ? 4000u : now_a + now_a / 3u;
     for (t = 0; t < LP_TRACKS; t++) {
+        uint32_t L = lp.tl[t] ? lp.tl[t] : !lp.free && t == lp.track ? LP_BARS[lp_bars_get()] * LP_BAR : 0u;
+        uint32_t span = L ? L : lp.len ? lp.len : first;
         int32_t y = KB_Y + 1 + (int32_t)t * 9;
         int sel = t == lp.track;
         uint16_t col = lp.mute[t] ? RGB(70, 60, 80) : sel ? C_CYAN : C_AMBER;
         cv_rect(12, y, 224, 8, sel ? RGB(12, 24, 34) : RGB(10, 8, 16));
         cv_rect(3, y + 1, sel ? 7 : 3, 6, lp.n[t] ? col : RGB(50, 40, 60));
+        if (L && !lp.free) {             /* the bars; the beats, in a short track */
+            uint32_t bars = L / LP_BAR, k, m = bars <= 4u ? 4u : 1u;
+            for (k = 1; k < bars * m; k++)
+                cv_rect(12 + (int32_t)(k * 224u / (bars * m)), k % m ? y + 6 : y, 1, k % m ? 2 : 8,
+                        sel ? RGB(50, 80, 100) : RGB(45, 38, 60));
+        }
         for (i = 0; i < lp.n[t]; i++) {
             const lp_note_t *q = &lp_notes[t][i];
-            uint32_t len = q->live >= 0 ? now_a + 1u - q->from : q->len, x0, w;
+            uint32_t len = q->live >= 0 ? now_a + 1u - q->ts : q->len, x0, w;
             int32_t ny = y + 1 + (int32_t)((11u - q->pitch % 12u) / 2u);
             uint16_t c = q->live >= 0 ? RGB(255, 70, 70) : q->on ? C_WHITE : col;
             if (q->live < 0 && q->len == LP_STAY) {
                 cv_rect(12, ny, 224, 1, c);
                 continue;
             }
-            x0 = q->t0 % span * 224u / span;
+            if (q->t0 >= span)           /* (past a shortened end) */
+                continue;
+            x0 = q->t0 * 224u / span;
             w = len >= span ? 224u : len * 224u / span;
             if (w < 2u)
                 w = 2u;
@@ -2344,10 +2660,16 @@ static void draw_loop(void)
             }
             cv_rect(12 + (int32_t)x0, ny, (int32_t)w, 2, c);
         }
+        if (lp_going() && !(lp.armed && lp_clock() < lp.done))
+            cv_rect(12 + (int32_t)(now_a % span * 223u / span), y - 1, 1, 9, lp.rec && sel ? RGB(255, 70, 70) : C_WHITE);
     }
-    if (lp_going())
-        cv_rect(12 + (int32_t)(head * 223u / span), KB_Y, 1, 38, lp.rec ? RGB(255, 70, 70) : C_WHITE);
-    else if (lp.state == LP_READY)
+    if (lp.armed) {                      /* counting in */
+        uint32_t left = lp.r0 > now_a ? (lp.r0 - now_a + LP_BEAT - 1u) / LP_BEAT : 0u;
+        char s[4];
+        int_text((int32_t)left, s);
+        cv_rect(104, KB_Y + 5, 40, 28, RGB(40, 6, 12));
+        text_glow(124 - text_w(&FONT_M, s) / 2, KB_Y + 7, &FONT_M, s, RGB(255, 90, 90), RGB(110, 20, 30));
+    } else if (lp.state == LP_READY)
         ctext(124, KB_Y + 13, &FONT_XS, "PLAY: THE LOOP STARTS", RGB(255, 70, 70));
     else if (lp.state == LP_EMPTY)
         ctext(124, KB_Y + 13, &FONT_XS, "REC: A NEW LOOP", RGB(150, 140, 170));
@@ -2358,7 +2680,7 @@ static void draw_panel(void)
     uint32_t now = plat_ms(), i;
     int32_t y;
     char t[40];
-    static const char *const MODE[NPAGE] = {"MAIN", "SPLIT", "PRESS", "GLIDE", "WORLD", "CUES", "LOOP"};
+    static const char *const MODE[NPAGE] = {"MAIN", "SPLIT", "PRESS", "GLIDE", "WORLD", "CUES", "LOOP", "TEMPO"};
     cv_begin(240, 96, C_BLACK);
     for (y = 0; y < 96; y++)
         cv_rect(0, y, 240, 1, RGB(4 + y / 16, 3, 10 + y / 12));
@@ -2375,10 +2697,10 @@ static void draw_panel(void)
         cv_text(9, 5, &FONT_XS, t, RGB(20, 0, 15));
         text_glow(31, 3, &FONT_B, PR.name, C_AMBER, RGB(90, 40, 10));
         cv_text(234 - text_w(&FONT_XS, MODE[ui.page]), 5, &FONT_XS, MODE[ui.page], RGB(110, 90, 130));
-        if (lp.state != LP_EMPTY || lp.track || ui.page == PG_LOOP) {   /* the loop: the track in the hands */
+        if (lp.state != LP_EMPTY || lp.track || lp_page()) {   /* the loop: the track in the hands */
             char tg[3] = {'T', (char)('1' + lp.track), 0};
             cv_text(226 - text_w(&FONT_XS, MODE[ui.page]) - text_w(&FONT_XS, tg), 5, &FONT_XS, tg,
-                    lp.rec || lp.state == LP_READY ? RGB(255, 70, 70) : lp.state == LP_RUN ? C_CYAN : RGB(110, 90, 130));
+                    lp.rec || lp.armed || lp.state == LP_READY ? RGB(255, 70, 70) : lp.state == LP_RUN ? C_CYAN : RGB(110, 90, 130));
         }
     }
     if (ui.page == PG_MAIN && now < ui.zone_until && ui.zone_k >= 0) {   /* a sweetspot reached: its name, big */
@@ -2399,6 +2721,8 @@ static void draw_panel(void)
                 uint32_t j;
                 pk_range(ui.page, (int)i, &lo, &hi);
                 pk_text(ui.page, (int)i, t);
+                if (ui.page == PG_TEMPO && i == 1u && v)
+                    int_text(LP_BARS[v], t);
                 t[7] = 0;                /* (what fits beside the ring) */
                 for (j = 0; j < 7u && PK_NAME[ui.page - 1][i][j]; j++)
                     nm[j] = PK_NAME[ui.page - 1][i][j];
@@ -2408,7 +2732,7 @@ static void draw_panel(void)
         }
     if (ui.page == PG_CUES)
         draw_cues();
-    else if (ui.page == PG_LOOP)
+    else if (lp_page())
         draw_loop();
     else
         draw_keyboard();
@@ -2430,7 +2754,7 @@ static void draw_sheet(void)
     static const char *const KN[NPAGE][4] = {
         {"SWELL", "DRIFT", "SPACE", "RAIN"},  {"SPLIT", "POINT", "SCALE", "FOLLOW"}, {"PRESS", "AMOUNT", "TONE", "VIB"},
         {"LO GLIDE", "LO MODE", "GLIDE", "MODE"}, {"CITY", "STORY", "LOGS", "TIME"},   {"CUE", "FADE", "HOLD", "AUTO"},
-        {"TRACK", "PLAYS", "LEVEL", "LOOP"},
+        {"TRACK", "PLAYS", "LEVEL", "LOOP"},  {"BPM", "BARS", "GRID", "CLICK"},
     };
     uint32_t i;
     cv_begin(240, 120, C_BLACK);
@@ -2458,21 +2782,21 @@ static void draw_sheet(void)
     sheet_btn(4, 94, "GLO", "PRESSURE", ui.page == PG_PRESS);
     sheet_btn(62, 94, "HOME", "MAIN", ui.page == PG_MAIN);
     sheet_btn(120, 94, "SAVE", "KEEP CUE", 0);
-    sheet_btn(178, 94, "LFO", "LOOP", ui.page == PG_LOOP);
+    sheet_btn(178, 94, "LFO", ui.page == PG_LOOP ? "TEMPO" : "LOOP", lp_page());
     cv_blit(0, 24);
     cv_begin(240, 96, C_BLACK);
-    if (ui.page == PG_LOOP)              /* on the LOOP page PLAY and REC are the loop's */
+    if (lp_page())                       /* on the LOOP page PLAY and REC are the loop's */
         sheet_btn(4, 2, "PLAY", "LOOP RUN", lp_plays());
     else
         sheet_btn(4, 2, "PLAY", "DRONE", ui.drone);
     sheet_btn(62, 2, "SEQ", "LOW HOLD", ui.lowhold);
     sheet_btn(120, 2, "ARP", "EPIC", set.epic);
-    if (ui.page == PG_LOOP)
+    if (lp_page())
         sheet_btn(178, 2, "REC", "LOOP REC", lp.rec);
     else
         sheet_btn(178, 2, "REC", "MEMORY", ui.memory);
     sheet_btn(4, 30, "OCT-/+", "OCTAVE", set.octave != 0);
-    sheet_btn(62, 30, "REC 1s", ui.page == PG_LOOP ? "EMPTY TRK" : "ALL OFF", 0);
+    sheet_btn(62, 30, "REC 1s", lp_page() ? "EMPTY TRK" : "ALL OFF", 0);
     sheet_btn(120, 30, "HOME 1s", "RESET", 0);
     sheet_btn(178, 30, "HOME 2x", "THIS", 1);
     for (i = 0; i < NKEYS; i++) {        /* the keys: the low split, the scale */
@@ -2692,7 +3016,7 @@ void app_frame(void)
     uint32_t now = plat_ms(), pkt, k;
     int port;
     input();
-    lp_tick();                           /* the loop's notes whose time has come */
+    lp_poll();
     lights();
     while (plat_midi_in(&pkt, &port)) {  /* MIDI in plays the brass (any channel) */
         uint32_t st = (pkt >> 8) & 0xFFu, d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu;
@@ -2794,7 +3118,7 @@ void app_frame(void)
             ui.head_redraw = 1;
         if ((film.frame & 7u) == 0u)
             ui.redraw = 1;               /* the voices, the CPU */
-        if (ui.page == PG_LOOP && lp_going() && (film.frame & 1u) == 0u)
+        if (lp_page() && lp_going() && (film.frame & 1u) == 0u)
             ui.redraw = 1;               /* the loop's place moving */
     }
     if (ui.head_redraw) {
@@ -2866,6 +3190,18 @@ int app_expect(const char *what, int *got)
         *got = ui.memory;
     else if (!strcmp(what, "loop"))     /* LP_*: 0 none, 1 REC waits, 2 the first pass, 3 round, 4 still */
         *got = lp.state;
+    else if (!strcmp(what, "armed"))
+        *got = lp.armed;
+    else if (!strcmp(what, "bpm"))
+        *got = set.loop_bpm;
+    else if (!strcmp(what, "free"))
+        *got = lp.free;
+    else if (!strncmp(what, "tb", 2) && what[2] >= '1' && what[2] <= '4' && !what[3])   /* tb1..tb4: a track's bars */
+        *got = (int)(lp.tl[what[2] - '1'] / LP_BAR);
+    else if (what[0] == 'p' && what[1] >= '1' && what[1] <= '4' && what[2] == '_')   /* p1_0..: a note's place, ticks */
+        *got = (int)lp_notes[what[1] - '1'][atoi(what + 3) % LP_NOTES].t0;
+    else if (what[0] == 'd' && what[1] >= '1' && what[1] <= '4' && what[2] == '_')   /* d1_0..: and its length */
+        *got = (int)lp_notes[what[1] - '1'][atoi(what + 3) % LP_NOTES].len;
     else if (!strcmp(what, "looprec"))
         *got = lp.rec;
     else if (!strcmp(what, "looplen"))

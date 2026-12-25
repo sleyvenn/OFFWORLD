@@ -299,7 +299,7 @@ static voice_t V[ENG_NV];
 static const float PANS[ENG_NV] = {-0.9f, 0.9f, -0.5f, 0.5f, -0.2f, 0.2f, -0.7f, 0.7f};
 
 /* the queue: main loop -> render */
-enum { EV_ON, EV_OFF, EV_ALL_OFF, EV_PANIC, EV_PRESS, EV_MOVE, EV_WORLD, EV_SFX, EV_MEM, EV_OFF_RANGE };
+enum { EV_ON, EV_OFF, EV_ALL_OFF, EV_PANIC, EV_PRESS, EV_MOVE, EV_WORLD, EV_SFX, EV_MEM, EV_OFF_RANGE, EV_CLICK };
 typedef struct {
     uint8_t type, retrig, part;
     int16_t id, id2;
@@ -308,11 +308,20 @@ typedef struct {
 #define NQ 128u                          /* (the loop's notes come in bursts when it comes round) */
 static ev_t Q[NQ];
 static volatile uint32_t q_w, q_r;
+static volatile uint8_t q_busy;          /* an event half written: the 1 kHz tick must not write one now */
+static uint8_t q_full;
+#define BARRIER() __asm__ volatile("" ::: "memory")
+int eng_busy(void) { return q_busy; }
 static ev_t *push(uint8_t type, int id, float pitch, float vel)
 {
     static ev_t spare;
-    uint32_t w = q_w, nx = (w + 1u) % NQ;
-    if (nx == q_r)
+    uint32_t w, nx;
+    q_busy = 1;
+    BARRIER();
+    w = q_w;
+    nx = (w + 1u) % NQ;
+    q_full = nx == q_r;
+    if (q_full)
         return &spare;                   /* full: dropped (never, at the keys' pace) */
     Q[w].type = type;
     Q[w].id = (int16_t)id;
@@ -325,7 +334,14 @@ static ev_t *push(uint8_t type, int id, float pitch, float vel)
     Q[w].part = cur_part;
     return &Q[w];
 }
-static void commit(void) { q_w = (q_w + 1u) % NQ; }
+static void commit(void)
+{
+    BARRIER();
+    if (!q_full)
+        q_w = (q_w + 1u) % NQ;
+    BARRIER();
+    q_busy = 0;
+}
 void eng_note_on(int id, float pitch, float vel)
 {
     push(EV_ON, id, pitch, vel);
@@ -381,6 +397,11 @@ void eng_world(int scene, float level)
 void eng_sfx(int type, float a, float b)
 {
     push(EV_SFX, type, a, b);
+    commit();
+}
+void eng_click(int accent)
+{
+    push(EV_CLICK, accent, 0.0f, 0.0f);
     commit();
 }
 void eng_memory(int on)
@@ -756,6 +777,26 @@ static inline void memory_sample(float in, float *l, float *r, float *send)
     *send += 0.5f * (sl + sr);
 }
 
+static struct {
+    uint32_t ens_w;
+    float ens_ph, ens_phf;
+    uint32_t dl_wl, dl_wr;
+    float dl_lpl, dl_lpr;
+    uint32_t rv_off[8], rv_max[8], rv_w[8];
+    float rv_len[8], rv_lp[8], rv_g[8], rv_mod;
+    float rv_hpl, rv_hpr;
+    uint32_t ap_off[4], ap_w[4];
+    /* rain */
+    float hl_lp, hl_hp, hr_lp, hr_hp, r1, r2;
+    float drop_e[3], drop_to[3], drop_pan[3], drop_hp[3], drop_lp[3];
+    float th_e, th_atk, th_lp1, th_lp2, th_crk, th_c1;
+    uint8_t th_on;
+    /* the rest */
+    float lfo, wow1, wow2;
+    float level, gain_s, lim_env, gr_min, duck;
+    float ck_e, ck_ph, ck_inc;           /* the metronome's tick */
+} E;
+
 static void events(void)
 {
     while (q_r != q_w) {
@@ -808,6 +849,10 @@ static void events(void)
                     }
                     V[i].rel = 1;
                 }
+        } else if (e.type == EV_CLICK) {
+            E.ck_e = e.id ? 0.30f : 0.18f;
+            E.ck_ph = 0.0f;
+            E.ck_inc = (e.id ? 1760.0f : 1175.0f) / SR;
         } else if (e.type == EV_WORLD) {
             W.want = e.id;
             W.level = fm_clampf(e.vel, 0.0f, 1.0f);
@@ -870,24 +915,6 @@ static int16_t rv_mem[RV_TOTAL] PLAT_POOL;
 static const uint16_t AP_LEN[4] = {142, 107, 379, 277};   /* the diffusers before it */
 static float ap_buf[142 + 107 + 379 + 277] PLAT_POOL;
 
-static struct {
-    uint32_t ens_w;
-    float ens_ph, ens_phf;
-    uint32_t dl_wl, dl_wr;
-    float dl_lpl, dl_lpr;
-    uint32_t rv_off[8], rv_max[8], rv_w[8];
-    float rv_len[8], rv_lp[8], rv_g[8], rv_mod;
-    float rv_hpl, rv_hpr;
-    uint32_t ap_off[4], ap_w[4];
-    /* rain */
-    float hl_lp, hl_hp, hr_lp, hr_hp, r1, r2;
-    float drop_e[3], drop_to[3], drop_pan[3], drop_hp[3], drop_lp[3];
-    float th_e, th_atk, th_lp1, th_lp2, th_crk, th_c1;
-    uint8_t th_on;
-    /* the rest */
-    float lfo, wow1, wow2;
-    float level, gain_s, lim_env, gr_min, duck;
-} E;
 
 void eng_init(void)
 {
@@ -1393,6 +1420,15 @@ void eng_render(int32_t *lr, uint32_t n, float gain)
             /* (the reverb's input was each part's share already: it comes back whole) */
             l = pl - 0.45f * sl + al * (1.0f - 0.45f * wet) + wl * 1.5f;
             r = pr - 0.45f * sr + ar * (1.0f - 0.45f * wet) + wr * 1.5f;
+            if (E.ck_e > 0.0005f) {      /* the metronome: dry, about 30 ms */
+                float ck = fm_sin_turns(E.ck_ph) * E.ck_e;
+                E.ck_ph += E.ck_inc;
+                if (E.ck_ph >= 1.0f)
+                    E.ck_ph -= 1.0f;
+                E.ck_e *= 0.9965f;
+                l += ck;
+                r += ck;
+            }
             /* the master: a limiter that turns it down (fast down, slow back up: no distortion), then a soft edge at
              * the very top for what slips through */
             {

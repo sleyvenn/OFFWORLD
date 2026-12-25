@@ -1,0 +1,126 @@
+# LOOP in bars: the count-in, the exact length, the grid, tracks of different lengths, the tempo
+#   build/host/offworld_host tests/loop_bars.txt build/host
+wait 4500
+tap LFO
+expect page 6
+tap LFO
+expect page 7
+expect bpm 100
+# 120 BPM (CC 48: 40..200): a beat is 500 ms, a bar 2 s, 960 ticks a second
+midi B0 30 40
+wait 50
+expect bpm 121
+turn K1 -1 200
+expect bpm 120
+# 1 bar
+turn K2 -4
+wait 50
+shot tempo-empty.png
+# REC: a bar counted in
+tap REC
+expect armed 1
+expect loop 3
+expect looprec 0
+wait 900
+shot loop-count.png
+expect armed 1
+wait 1200
+expect armed 0
+expect looprec 1
+expect tb1 1
+# about 0.1 s into the bar: to the grid (1/16 = 125 ms), so one 1/16 in; then one near beat 3
+key w4 down 100
+wait 200
+key w4 up
+wait 600
+key w6 down 100
+wait 200
+key w6 up
+# it stops by itself after exactly one bar, and goes round
+wait 1000
+expect looprec 0
+expect loop 3
+expect ln1 2
+expect looplen 1920
+expect p1_0 120
+expect p1_1 960
+expect lstay 0
+# track 2: 4 bars, REC waits for the next bar
+tap LFO
+turn K1 2
+expect track 1
+tap LFO
+turn K2 4
+tap REC
+expect armed 1
+wait 2600
+expect looprec 1
+expect tb2 4
+expect tb1 1
+# a note held to the end: as long as the track, not for good
+key w8 down 100
+wait 5000
+expect looprec 1
+wait 3300
+expect looprec 0
+expect ln2 1
+expect lstay 0
+key w8 up
+shot loop-bars.png
+expect lon 1
+# the tempo doubled: the same places, twice as fast
+midi B0 30 7F
+wait 50
+expect bpm 200
+expect p1_1 960
+expect loop 3
+# track 2 shortened and long again: nothing lost
+turn K2 -2
+expect tb2 2
+turn K2 2
+expect tb2 4
+expect ln2 1
+# REC again before it begins: off, nothing recorded
+tap REC
+expect armed 1
+tap REC
+expect armed 0
+expect ln2 1
+# track 1's REC held: empty, track 2 goes round
+tap LFO
+turn K1 -2
+press REC
+wait 1100
+release REC
+expect ln1 0
+expect tb1 0
+expect loop 3
+# nothing played on the last one: no loop
+press SAVE
+wait 1100
+release SAVE
+expect loop 0
+tap REC
+expect loop 3
+wait 7000
+expect loop 0
+expect looplen 0
+# a chord held by DRONE and a note just before the first beat are in from the first beat
+midi B0 30 40
+midi B0 31 1A
+wait 50
+expect bpm 121
+tap REC
+wait 1850
+tapkey w5 100
+wait 2500
+expect ln1 1
+expect p1_0 0
+expect loop 3
+# PLAY stops and starts from the first beat
+tap PLAY
+expect loop 4
+expect lon 0
+tap PLAY
+expect loop 3
+expect ln1 1

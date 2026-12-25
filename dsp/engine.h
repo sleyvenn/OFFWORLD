@@ -78,6 +78,9 @@ enum { NWORLD = 8 };
 enum { SFX_FLYBY, SFX_ZAP, SFX_FLAME, SFX_SIREN, SFX_CLINK };   /* FLYBY: a = direction -1 / 1, b = seconds; SIREN: a = pan */
 void eng_world(int scene, float level);
 void eng_sfx(int type, float a, float b);
+void eng_click(int accent);               /* the metronome: a short tick, dry (accent: a bar's first beat) */
+/* the main loop is in the middle of writing an event (the 1 kHz tick, which writes some too, waits for its next turn) */
+int eng_busy(void);
 void eng_memory(int on);                 /* MEMORY: 1 the last 3 s frozen into a cloud; 0 it fades (and records again) */
 void eng_press(int id, float p);        /* a key's pressure 0..1 */
 void eng_all_off(void);                  /* every note let go (they ring out) */
